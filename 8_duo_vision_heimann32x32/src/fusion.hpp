@@ -257,20 +257,21 @@ inline void draw_reticles_on_fusion_sprite(int cen_lx, int cen_ly, float cen_tem
         fusion_spr.drawFastHLine(csx - 7, csy, 4, TFT_WHITE);
         fusion_spr.drawFastHLine(csx + 4, csy, 4, TFT_WHITE);
 
-        // 在中心十字右上方常驻显示中心点温度（带深色底框，任何背景下清晰不闪烁）
+        // 在中心十字右上方常驻显示 Font 2 大号中心点温度（户外高对比度清晰不闪烁）
         char tbuf[12];
         snprintf(tbuf, sizeof(tbuf), "%.1fC", cen_temp);
+        int tw = fusion_spr.textWidth(tbuf, 2) + 8;
+        int th = 18;
         int tx = csx + 10;
-        int ty = csy - 13;
-        int tw = (int)strlen(tbuf) * 6 + 6;
+        int ty = csy - th - 2;
         if (tx + tw > FUSION_W - 2) tx = csx - tw - 10;
         if (ty < 2) ty = csy + 8;
-        fusion_spr.fillRoundRect(tx, ty, tw, 13, 2, tft.color565(15, 23, 42));
-        fusion_spr.drawRoundRect(tx, ty, tw, 13, 2, tft.color565(148, 163, 184));
+        fusion_spr.fillRoundRect(tx, ty, tw, th, 3, tft.color565(12, 18, 32));
+        fusion_spr.drawRoundRect(tx, ty, tw, th, 3, tft.color565(250, 204, 21));
         fusion_spr.setTextSize(1);
-        fusion_spr.setTextDatum(TL_DATUM);
-        fusion_spr.setTextColor(TFT_WHITE, tft.color565(15, 23, 42));
-        fusion_spr.drawString(tbuf, tx + 3, ty + 3);
+        fusion_spr.setTextDatum(MC_DATUM);
+        fusion_spr.setTextColor(TFT_WHITE, tft.color565(12, 18, 32));
+        fusion_spr.drawString(tbuf, tx + tw / 2, ty + th / 2 + 1, 2);
     }
 
     // 2. 最高温点红白圆环标记（仅在存在明显热点时显示）

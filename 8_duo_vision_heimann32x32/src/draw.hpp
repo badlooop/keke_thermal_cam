@@ -180,15 +180,15 @@ inline void init_ui_sprites() {
    ui_sprites_inited = true;
 }
 
-// 绘制右侧 96x240 仪表栏（电量 + 模式胶囊 + MAX + 竖向动态色标尺 + MIN + 按键提示）
+// 绘制右侧 96x240 户外大字仪表栏（Font 4 超大号 MAX/MIN + Font 2 电量/模式/色标刻度）
 inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_on, bool paused) {
    init_ui_sprites();
-   const uint16_t BG_DARK   = tft.color565(15, 23, 42);
+   const uint16_t BG_DARK   = tft.color565(12, 18, 32);
    const uint16_t BORDER_C  = tft.color565(51, 65, 85);
    const uint16_t PILL_BG   = tft.color565(30, 41, 59);
    const uint16_t TXT_MUTED = tft.color565(148, 163, 184);
-   const uint16_t RED_HOT   = tft.color565(248, 113, 113);
-   const uint16_t BLUE_COLD = tft.color565(96, 165, 250);
+   const uint16_t RED_HOT   = tft.color565(255, 90, 90);
+   const uint16_t BLUE_COLD = tft.color565(96, 175, 255);
    const uint16_t CYAN_ACC  = tft.color565(56, 189, 248);
    const uint16_t GREEN_BAT = (bat_pct > 25) ? tft.color565(34, 197, 94) : tft.color565(239, 68, 68);
    const uint16_t AMBER_HLD = tft.color565(234, 179, 8);
@@ -196,74 +196,86 @@ inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_o
    sidebar_spr.fillSprite(BG_DARK);
    sidebar_spr.drawFastVLine(0, 0, 240, BORDER_C);
 
-   // 1. 顶部电池图标 + 电量百分比
+   char buf[16];
+
+   // 1. 顶部电池图标 + Font 2 大号电量百分比 (y=4..20)
    int pct = constrain(bat_pct, 0, 100);
-   sidebar_spr.drawRect(10, 7, 24, 10, TXT_MUTED);
-   sidebar_spr.fillRect(34, 9, 2, 6, TXT_MUTED);
-   int fill_w = (20 * pct) / 100;
-   if (fill_w > 0) sidebar_spr.fillRect(12, 9, fill_w, 6, GREEN_BAT);
+   sidebar_spr.drawRect(8, 6, 26, 12, TXT_MUTED);
+   sidebar_spr.fillRect(34, 9, 3, 6, TXT_MUTED);
+   int fill_w = (22 * pct) / 100;
+   if (fill_w > 0) sidebar_spr.fillRect(10, 8, fill_w, 8, GREEN_BAT);
 
    sidebar_spr.setTextSize(1);
    sidebar_spr.setTextDatum(TR_DATUM);
    sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   char buf[16];
    snprintf(buf, sizeof(buf), "%d%%", pct);
-   sidebar_spr.drawString(buf, 88, 8);
+   sidebar_spr.drawString(buf, 92, 4, 2);
 
-   // 2. 模式胶囊 (HOLD 优先高亮，否则显示 FUS DUAL / IR ONLY)
+   // 2. 模式胶囊 (Font 2, y=23..41)
    if (paused) {
-      sidebar_spr.fillRoundRect(10, 22, 76, 15, 3, AMBER_HLD);
+      sidebar_spr.fillRoundRect(6, 23, 84, 18, 3, AMBER_HLD);
       sidebar_spr.setTextColor(TFT_BLACK, AMBER_HLD);
       sidebar_spr.setTextDatum(MC_DATUM);
-      sidebar_spr.drawString("HOLD", 48, 29);
+      sidebar_spr.drawString("HOLD", 48, 32, 2);
    } else {
-      sidebar_spr.fillRoundRect(10, 22, 76, 15, 3, PILL_BG);
+      sidebar_spr.fillRoundRect(6, 23, 84, 18, 3, PILL_BG);
       sidebar_spr.setTextColor(CYAN_ACC, PILL_BG);
       sidebar_spr.setTextDatum(MC_DATUM);
-      sidebar_spr.drawString(fusion_on ? "FUS DUAL" : "IR ONLY", 48, 29);
+      sidebar_spr.drawString(fusion_on ? "FUSION" : "IR ONLY", 48, 32, 2);
    }
 
-   // 3. MAX 温度（单行对齐）
+   // 3. MAX 区域：小标签 + Font 4 (26px 超大粗体数字) (y=45..84)
    sidebar_spr.setTextDatum(TL_DATUM);
    sidebar_spr.setTextColor(RED_HOT, BG_DARK);
-   sidebar_spr.drawString("MAX", 10, 44);
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.1fC", t_max);
+   sidebar_spr.drawString("MAX", 8, 45, 1);
    sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.drawString(buf, 88, 44);
+   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
+   sidebar_spr.drawString("C", 92, 45, 1);
 
-   // 4. 竖向动态色标尺 (x=14..29, y=58..193, h=136)
-   const int bar_x = 14, bar_y = 58, bar_w = 16, bar_h = 136;
+   sidebar_spr.setTextDatum(TC_DATUM);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.1f", t_max);
+   sidebar_spr.drawString(buf, 49, 55, 4);
+
+   // 4. 加宽竖向动态色标尺 (22x94 px) + 右侧 Font 2 刻度数字 (y=86..180)
+   const int bar_x = 10, bar_y = 86, bar_w = 22, bar_h = 94;
    for (int i = 0; i < bar_h; i++) {
       int idx = 179 - (i * 179) / (bar_h - 1);
       sidebar_spr.drawFastHLine(bar_x, bar_y + i, bar_w, colormap[idx]);
    }
    sidebar_spr.drawRect(bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2, BORDER_C);
 
-   // 色标刻度文字 (顶/中/底)
    float t_mid = (t_max + t_min) * 0.5f;
-   sidebar_spr.setTextDatum(TL_DATUM);
-   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.1f", t_max);
-   sidebar_spr.drawString(buf, 36, bar_y);
-   snprintf(buf, sizeof(buf), "%.1f", t_mid);
-   sidebar_spr.drawString(buf, 36, bar_y + bar_h / 2 - 4);
-   snprintf(buf, sizeof(buf), "%.1f", t_min);
-   sidebar_spr.drawString(buf, 36, bar_y + bar_h - 8);
+   sidebar_spr.setTextDatum(TR_DATUM);
+   sidebar_spr.setTextColor(RED_HOT, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.0f", t_max);
+   sidebar_spr.drawString(buf, 90, bar_y - 1, 2);
 
-   // 5. MIN 温度（单行对齐）
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.0f", t_mid);
+   sidebar_spr.drawString(buf, 90, bar_y + bar_h / 2 - 8, 2);
+
+   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.0f", t_min);
+   sidebar_spr.drawString(buf, 90, bar_y + bar_h - 15, 2);
+
+   // 5. MIN 区域：小标签 + Font 4 (26px 超大粗体数字) (y=186..226)
    sidebar_spr.setTextDatum(TL_DATUM);
    sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
-   sidebar_spr.drawString("MIN", 10, 202);
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.1fC", t_min);
+   sidebar_spr.drawString("MIN", 8, 186, 1);
    sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.drawString(buf, 88, 202);
+   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
+   sidebar_spr.drawString("C", 92, 186, 1);
 
-   // 6. 底部单按键操作速查提示
+   sidebar_spr.setTextDatum(TC_DATUM);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.1f", t_min);
+   sidebar_spr.drawString(buf, 49, 196, 4);
+
+   // 6. 底部极简提示 (y=229)
    sidebar_spr.setTextDatum(MC_DATUM);
    sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
-   sidebar_spr.drawString("1:H 2:M 3:P", 48, 228);
+   sidebar_spr.drawString("1:H 2:M 3:P", 48, 233, 1);
 
    tft.setRotation(1);
    sidebar_spr.pushSprite(224, 0);
