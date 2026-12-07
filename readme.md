@@ -1,16 +1,83 @@
-## Umeko Dual Vison Thermal MLX90640 / Heimann_32x32
+# 可可的超级小相机（KEKE'S SUPER MINI CAM）
 
-[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
+基于开源项目 [umeiko/ESP32_Dual_Vision_Thermal](https://github.com/umeiko/ESP32_Dual_Vision_Thermal)（海曼 Heimann 32×32 双光融合版 `8_duo_vision_heimann32x32`）深度优化的 ESP32 双光热成像仪固件。
 
-[视频教程](https://www.bilibili.com/video/BV1iTciz7E7s/)
-[购买链接](https://item.taobao.com/item.htm?id=1020770415578&mi_id=00000jD4-GaHwYgeZKBIpc_xuM4Hf4V6rFqojSpUaeVI66E&spm=a21xtw.29178619.0.0&xxc=shop)
-This project uses PlatformIO to build up firmwares. First you need to install PlatformIO plugins with VSCode to start up your programing.
+---
 
-这个项目使用 PlatformIO 编译固件，首先您应该在VSCODE中安装PlatformIO插件来开始编程或者编译上传固件。这个项目具有教学性质，一步一步教您如何驱动这块开发板实现相应的功能。您可以按数字顺序由浅入深的学习这个项目。
+## 本版核心改进点
 
-![alt text](./.readme_assets/image.png)
+### 1. 画质与插值算法升级
+- **可分离双三次插值（Separable Catmull-Rom Bicubic, Q8 定点 LUT 优化）**：将原本存在明显菱形网格伪影的双线性插值升级为两遍可分离双三次插值（中心对齐），热斑过渡顺滑自然且单帧仅增加数毫秒开销；保留长按按键一键切换 `BICUBIC` / `BILIN` 实时对比。
+- **融合边缘平滑羽化**：仿射变换融合区域增加 8px 边界羽化与精确 `floorf` 取整，消除平移对齐后边缘的生硬截断条。
 
-[原理图](Schematic.pdf)
+### 2. 可见光摄像头（OV7670 / OV2640 / OV3660）兼容与色彩调优
+- **自动回退原生 RGB565**：针对不支持硬件 JPEG 的传感器（如 `OV7670`，`PID=0x0076`），初始化失败（`0x106`）时自动回退至 `PIXFORMAT_RGB565`，跳过软件 JPEG 解码，帧率更高、兼容性更强。
+- **修复过曝发白问题**：
+  - 修复原版对 OV3660 写死 `saturation = -2` 导致的惨白发灰；
+  - 针对 OV7670 直接调节硬件 AEC 曝光上限寄存器（`0x24 AEW = 0x68`、`0x25 AEB = 0x28`）并限制增益上限为 `2X`，从曝光源头压制高光死白；
+  - 屏蔽串口刷屏的 `cam_hal: EV-EOF-OVF` 噪声日志。
 
-### 可能用得上的物料与链接
-[BOM(物料清单)](https://github.com/umeiko/ESP32_Dual_Vision_Thermal/blob/main/0_assembling/BOM(%E7%89%A9%E6%96%99%E6%B8%85%E5%8D%95)%E5%8F%8C%E5%85%89%E8%9E%8D%E5%90%88%E7%83%AD%E6%88%90%E5%83%8F.xlsx)
+### 3. 全新无闪烁户外大字 UI 与蓝红默认色盘
+- **三区零重叠 Sprite 渲染（0 闪烁）**：将 `320×240` 横屏划分为互不重叠的 `224×224` 主画面 + `224×16` 底部状态栏 + `96×240` 右侧仪表栏，纯热成像与融合模式统一走 `TFT_eSprite` 推送。
+- **户外强光大字排版**：
+  - 右侧仪表栏 `MAX` / `MIN` 采用 **26px 超大粗体数字（Font 4）**，电量、模式胶囊（`FUSION` / `IR ONLY` / 黄色 `HOLD`）与加宽 `22px` 动态竖向色标刻度采用 **16px（Font 2）**；
+  - 画面正中央中空十字准星旁常驻 **16px 高对比度实时温度标签**；
+  - 底部 `16px` 状态栏实时显示中心温度 `CEN`、当前插值/色盘和实时 `FPS`。
+- **默认蓝→红温度色盘（`B-R`）**：低温深蓝 → 青 → 黄 → 橙 → 高温亮红，同时保留经典铁红（`IRON`）与白热（`WHOT`）三套色盘一键切换。
+
+### 4. 热点追踪、测温与电量精准校准
+- **平滑防抖最高温点追踪**：修复原版 `x_max / y_max` 轴向映射反转问题，新增温差显示阈值（高于平均温 `≥ 3°C` 显示、`< 2°C` 隐藏）+ `0.5°C` 滞回防抖 + EMA 平滑移动，均匀背景下不再乱跳。
+- **统一温度补偿（默认 `+1.0°C`）**：将 `temp_cal()` 同步应用到 `CEN`、`MAX`、`MIN` 及平均温，并修正 `CEN` 采样点与中心十字像素精确对齐。
+- **电池电量出厂校准**：改用 ESP32 eFuse 校准的 `analogReadMilliVolts()` 8 次平均采样（适配 `680K / 300K` 分压），修复原版未校准 ADC 导致电量长期显示 `0%` 的问题。
+
+### 5. 极速开机与定制启动画面
+- **定制中英文开机画面**：移除原版两张启动图及 MD5 校验，替换为 **“可可的超级小相机 / KEKE'S SUPER MINI CAM”**（`320×240` JPEG，仅 14.6 KB），固件体积减少约 72 KB。
+- **大幅缩短开机时间**：去除原版 `camera_calibrate()` 2 秒死等、多轮慢速背光渐亮/渐暗及过长上电阻塞延时，探头就绪后秒进实时画面。
+
+### 6. 双摄标定与上位机抓图工具链
+- **内置 1 米实测标定默认值**：`tx = -6.0`、`ty = -6.0`、`sx = 1.16`、`sy = 1.16`、`ang = 0.0`、`vflip = 1`、`hmirror = 1`，并修复 `LittleFS.begin(true)` 自动格式化挂载及重启自动应用翻转配置。
+- **串口实时抓图命令**：新增 `snap_rgb`（`160×120` 原始可见光）与 `snap_fusion`（`112×112` 融合画面），便于在电脑端直接无损检视画质与辅助双摄标定。
+
+---
+
+## 无触摸单按键操作说明（GPIO 0）
+
+| 按键手势 | 功能 |
+| :--- | :--- |
+| **短按 1 次** | 定格 / 恢复画面（右侧模式栏高亮黄色 `HOLD`） |
+| **双击 2 次** | 切换 **双光融合（`FUSION`）** / **纯热成像（`IR ONLY`）** |
+| **三击 3 次** | 循环切换色盘：**蓝→红（`B-R`）** → **铁红（`IRON`）** → **白热（`WHOT`）** |
+| **长按 1 秒** | 切换 **双三次插值（`BICUBIC`）** / **双线性插值（`BILIN`）** |
+
+---
+
+## 常用串口调试命令（115200 波特率，换行 `\n`）
+
+```text
+get_align                          # 查询当前双摄对齐参数
+set_align <tx> <ty> <sx> <sy> <ang># 实时修改对齐参数并自动保存到 Flash
+set_alpha <0-255>                  # 调节双光融合透明度
+set_flip <v:0|1> <h:0|1>           # 设置摄像头垂直翻转与水平镜像并保存
+cam_tune <B> <C> <S> [AE]          # 实时调节摄像头亮度/对比度/饱和度 (-2..2)
+cam_aew <upper> [lower]            # 实时调节 OV7670 硬件 AEC 曝光上下限 (如 104 40)
+palette [0|1|2]                    # 切换色盘 (0=B-R, 1=IRON, 2=WHOT)
+interp                             # 切换双三次 / 双线性插值
+bat                                # 打印电池 ADC 原始值、校准毫伏与换算电压
+snap_rgb / snap_fusion             # 通过串口导出当前原始 RGB / 融合画面
+```
+
+---
+
+## 编译与烧录（PlatformIO）
+
+```powershell
+cd 8_duo_vision_heimann32x32
+pio run -t upload
+```
+
+---
+
+## 致谢与硬件资料
+- 上游硬件与基础工程：[umeiko/ESP32_Dual_Vision_Thermal](https://github.com/umeiko/ESP32_Dual_Vision_Thermal)
+- 原理图：[Schematic.pdf](Schematic.pdf)
+- 物料清单：[0_assembling/BOM(物料清单)双光融合热成像.xlsx](0_assembling/BOM(物料清单)双光融合热成像.xlsx)
