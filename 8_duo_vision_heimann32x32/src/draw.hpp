@@ -181,7 +181,7 @@ inline void init_ui_sprites() {
 }
 
 // 绘制右侧 96x240 户外大字仪表栏（Bahnschrift DIN 抗锯齿平滑字体 + 真 ° 符号）
-inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_on, bool paused) {
+inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_on, uint8_t cur_mode, bool paused) {
    init_ui_sprites();
    const uint16_t BG_DARK   = tft.color565(12, 18, 32);
    const uint16_t BORDER_C  = tft.color565(51, 65, 85);
@@ -228,9 +228,15 @@ inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_o
       sidebar_spr.drawString("HOLD", 48, 33);
    } else {
       sidebar_spr.fillRoundRect(6, 23, 84, 19, 4, PILL_BG);
-      sidebar_spr.setTextColor(CYAN_ACC, PILL_BG, true);
+      const char* mode_txt = "IR ONLY";
+      uint16_t mode_col = CYAN_ACC;
+      if (fusion_on && cur_mode != 2) {
+         if (cur_mode == 1) { mode_txt = "MSX"; mode_col = tft.color565(250, 204, 21); }
+         else { mode_txt = "FUSION"; mode_col = CYAN_ACC; }
+      }
+      sidebar_spr.setTextColor(mode_col, PILL_BG, true);
       sidebar_spr.setTextDatum(MC_DATUM);
-      sidebar_spr.drawString(fusion_on ? "FUSION" : "IR ONLY", 48, 33);
+      sidebar_spr.drawString(mode_txt, 48, 33);
    }
 
    float t_mid = (t_max + t_min) * 0.5f;
@@ -317,7 +323,7 @@ bool ui_paused_drawn = false;
 // 用来处理画面被暂停时的 UI 状态刷新
 void freeze_handeler(){
    if (!ui_paused_drawn) {
-      draw_ui_sidebar(ui_last_tmax, ui_last_tmin, vbat_percent, enable_fusion, true);
+      draw_ui_sidebar(ui_last_tmax, ui_last_tmin, vbat_percent, enable_fusion, display_mode, true);
       draw_ui_bottom_bar(ft_point, ui_fps);
       ui_paused_drawn = true;
    }
@@ -456,22 +462,26 @@ void screen_loop(){
       max_posx = (unsigned short)(smooth_mx + 0.5f);
       max_posy = (unsigned short)(smooth_my + 0.5f);
 
+      // 单帧快照当前显示模式，防止 100Hz 按键任务在渲染中途切换导致状态胶囊闪错字
+      uint8_t cur_mode = display_mode;
+      bool cur_enable_fusion = (cur_mode != 2) && enable_fusion;
+
       // 如果启用了融合且有摄像头数据，使用融合渲染；否则同样走 fusion_spr 无闪烁推送纯热成像
       static bool last_fusion_state = false;
-      bool fusion_ready = enable_fusion && fusion_initialized && is_buf_init && 
+      bool fusion_ready = cur_enable_fusion && fusion_initialized && is_buf_init && 
                           rgb_buffer != nullptr && camera_ok && camera_calibrated;
       
       if (fusion_ready != last_fusion_state) {
-         Serial.printf("[Fusion] State: enable=%d, init=%d, buf_init=%d, rgb_buf=%p, camera_ok=%d, calibrated=%d\n", 
-                       enable_fusion, fusion_initialized, is_buf_init, rgb_buffer, camera_ok, camera_calibrated);
+         Serial.printf("[Fusion] State: enable=%d, mode=%d, init=%d, buf_init=%d, rgb_buf=%p, camera_ok=%d, calibrated=%d\n", 
+                       cur_enable_fusion, cur_mode, fusion_initialized, is_buf_init, rgb_buffer, camera_ok, camera_calibrated);
          last_fusion_state = fusion_ready;
       }
       
       if (fusion_ready) {
          camera_loop();
-         composite_and_push_fusion((uint16_t*)rgb_buffer, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
+         composite_and_push_fusion((uint16_t*)rgb_buffer, cur_mode, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
       } else if (fusion_initialized) {
-         composite_and_push_fusion(nullptr, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
+         composite_and_push_fusion(nullptr, 2, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
       } else {
          draw();
       }
@@ -490,20 +500,23 @@ void screen_loop(){
       // 侧边栏与底部状态栏按 5Hz (200ms) 或状态变更时立即刷新，大幅降低 SPI 占用、提升主画面帧率
       static unsigned long last_ui_ms = 0;
       static bool last_ui_fusion = false;
+      static uint8_t last_ui_mode = 255;
       static uint8_t last_ui_pal = 255;
       static bool last_ui_bicubic = true;
       bool ui_dirty = ui_paused_drawn ||
                       (last_ui_ms == 0) ||
                       (now_ms - last_ui_ms >= 200) ||
                       (fusion_ready != last_ui_fusion) ||
+                      (cur_mode != last_ui_mode) ||
                       (current_palette != last_ui_pal) ||
                       (use_bicubic != last_ui_bicubic);
       ui_paused_drawn = false;
       if (ui_dirty) {
-         draw_ui_sidebar(ft_max, ft_min, vbat_percent, fusion_ready, false);
+         draw_ui_sidebar(ft_max, ft_min, vbat_percent, fusion_ready, cur_mode, false);
          draw_ui_bottom_bar(ft_point, ui_fps);
          last_ui_ms = now_ms;
          last_ui_fusion = fusion_ready;
+         last_ui_mode = cur_mode;
          last_ui_pal = current_palette;
          last_ui_bicubic = use_bicubic;
       }

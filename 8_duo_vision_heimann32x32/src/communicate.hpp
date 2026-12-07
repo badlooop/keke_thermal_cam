@@ -97,6 +97,18 @@ void serial_loop(){
         } else if (input.startsWith("interp")) {
             use_bicubic = !use_bicubic;
             Serial.printf("OK: Interp=%s\n", use_bicubic ? "BICUBIC" : "BILINEAR");
+        } else if (input.startsWith("mode ")) {
+            int m = input.substring(5).toInt();
+            if (m >= 0 && m <= 2) {
+                display_mode = (uint8_t)m;
+                enable_fusion = (display_mode != 2);
+                const char* names[] = {"FUSION", "MSX", "IR ONLY"};
+                Serial.printf("OK: Mode=%s (%d)\n", names[display_mode], display_mode);
+            }
+        } else if (input.startsWith("msx_gain ")) {
+            int g = constrain(input.substring(9).toInt(), 1, 10);
+            msx_gain = (uint8_t)g;
+            Serial.printf("OK: MSX gain=%d\n", msx_gain);
         } else if (input == "bat") {
             extern void bat_print_debug();
             bat_print_debug();

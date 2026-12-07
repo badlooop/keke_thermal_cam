@@ -238,6 +238,113 @@ void apply_affine_fusion(uint16_t* cam_data) {
     }
 }
 
+// 从大端 RGB565 提取快速亮度 (0..125)
+static inline int rgb565_be_luma(uint16_t raw_be) {
+    uint16_t p = (raw_be << 8) | (raw_be >> 8);
+    return ((p >> 11) & 0x1F) + ((p >> 5) & 0x3F) + (p & 0x1F);
+}
+
+// 类 FLIR MSX 边缘浮雕叠加：在纯热成像色彩上叠加可见光高频明暗轮廓
+static inline uint16_t msx_emboss_pixel(uint16_t therm_be, int delta) {
+    uint16_t t = (therm_be << 8) | (therm_be >> 8);
+    int r = (t >> 11) & 0x1F;
+    int g = (t >> 5) & 0x3F;
+    int b = t & 0x1F;
+
+    int dr = delta >> 1;
+    int dg = delta;
+    int db = delta >> 1;
+
+    r += dr; if (r < 0) r = 0; else if (r > 31) r = 31;
+    g += dg; if (g < 0) g = 0; else if (g > 63) g = 63;
+    b += db; if (b < 0) b = 0; else if (b > 31) b = 31;
+
+    uint16_t res = (uint16_t)((r << 11) | (g << 5) | b);
+    return (res << 8) | (res >> 8);
+}
+
+// ================= 类 FLIR MSX 边缘浮雕融合函数 =================
+void apply_msx_fusion(uint16_t* cam_data) {
+    if (cam_data == nullptr || thermal_buffer == nullptr) return;
+
+    uint16_t* pSpriteBuffer = (uint16_t*)fusion_spr.getPointer();
+    if (!pSpriteBuffer) return;
+
+    float rad = -align_ang * PI / 180.0f;
+    float cos_a = cos(rad);
+    float sin_a = sin(rad);
+    float inv_sx = (align_sx != 0) ? (1.0f / align_sx) : 1.0f;
+    float inv_sy = (align_sy != 0) ? (1.0f / align_sy) : 1.0f;
+
+    float dst_cx = FUSION_W / 2.0f;
+    float dst_cy = FUSION_H / 2.0f;
+    float src_cx = CAM_SRC_W / 2.0f;
+    float src_cy = CAM_SRC_H / 2.0f;
+
+    float m00 = cos_a * inv_sx;
+    float m01 = sin_a * inv_sx;
+    float m10 = -sin_a * inv_sy;
+    float m11 = cos_a * inv_sy;
+
+    float dx0 = 0.0f - dst_cx - align_tx;
+    float dy0 = 0.0f - dst_cy - align_ty;
+    float start_u = dx0 * m00 + dy0 * m01 + src_cx;
+    float start_v = dx0 * m10 + dy0 * m11 + src_cy;
+
+    const int32_t m00_fp = (int32_t)(m00 * 65536.0f);
+    const int32_t m01_fp = (int32_t)(m01 * 65536.0f);
+    const int32_t m10_fp = (int32_t)(m10 * 65536.0f);
+    const int32_t m11_fp = (int32_t)(m11 * 65536.0f);
+    int32_t row_u_fp = (int32_t)(start_u * 65536.0f);
+    int32_t row_v_fp = (int32_t)(start_v * 65536.0f);
+
+    const int gain = (int)msx_gain;
+    const int deadzone = 14; // 抬高死区 + 对称差分，彻底滤除 OV7670 暗部单像素雪花噪点
+
+    for (int y = 0; y < FUSION_H; y++) {
+        int32_t u_fp = row_u_fp;
+        int32_t v_fp = row_v_fp;
+
+        uint16_t* pSpriteLine = pSpriteBuffer + y * FUSION_W;
+        uint16_t* pThermLine  = thermal_buffer + y * FUSION_W;
+
+        for (int x = 0; x < FUSION_W; x++) {
+            int u = u_fp >> 16;
+            int v = v_fp >> 16;
+
+            uint16_t therm_pixel = *pThermLine;
+            if ((unsigned)(u - 1) < (CAM_SRC_W - 2) && (unsigned)(v - 1) < (CAM_SRC_H - 2)) {
+                int idx = v * CAM_SRC_W + u;
+                // 对称中心差分 (L_left - L_right) + (L_up - L_down)：不引入中心单点噪点，天然去雪花
+                int gx = rgb565_be_luma(cam_data[idx - 1]) - rgb565_be_luma(cam_data[idx + 1]);
+                int gy = rgb565_be_luma(cam_data[idx - CAM_SRC_W]) - rgb565_be_luma(cam_data[idx + CAM_SRC_W]);
+                int edge = gx + gy;
+
+                if (edge > deadzone) {
+                    int delta = ((edge - deadzone) * gain) >> 2;
+                    if (delta > 26) delta = 26;
+                    *pSpriteLine = msx_emboss_pixel(therm_pixel, delta);
+                } else if (edge < -deadzone) {
+                    int delta = ((edge + deadzone) * gain) >> 2;
+                    if (delta < -26) delta = -26;
+                    *pSpriteLine = msx_emboss_pixel(therm_pixel, delta);
+                } else {
+                    *pSpriteLine = therm_pixel;
+                }
+            } else {
+                *pSpriteLine = therm_pixel;
+            }
+
+            u_fp += m00_fp;
+            v_fp += m10_fp;
+            pSpriteLine++;
+            pThermLine++;
+        }
+        row_u_fp += m01_fp;
+        row_v_fp += m11_fp;
+    }
+}
+
 // 在 fusion_spr (rotation 1 下推送到 0,0) 上直接绘制无闪烁准星、中心温度标签与最高温标记
 inline void draw_reticles_on_fusion_sprite(int cen_lx, int cen_ly, float cen_temp, int max_lx, int max_ly, bool show_cursor, bool show_max_marker) {
     if (!show_cursor) return;
@@ -297,7 +404,7 @@ inline void draw_reticles_on_fusion_sprite(int cen_lx, int cen_ly, float cen_tem
 
 // ================= 合成并推送到屏幕 =================
 // 无论是否开启双光融合，都统一走 fusion_spr 在 rotation(1) 下推送，保持与原版方向一致
-void composite_and_push_fusion(uint16_t* cam_rgb_data, int cen_lx, int cen_ly, float cen_temp, int max_lx, int max_ly, bool show_cursor, bool show_max_marker) {
+void composite_and_push_fusion(uint16_t* cam_rgb_data, uint8_t cur_mode, int cen_lx, int cen_ly, float cen_temp, int max_lx, int max_ly, bool show_cursor, bool show_max_marker) {
     if (!fusion_initialized) {
         return;
     }
@@ -305,8 +412,10 @@ void composite_and_push_fusion(uint16_t* cam_rgb_data, int cen_lx, int cen_ly, f
     // 1. 将热成像渲染到缓冲区（支持双三次/双线性）
     render_thermal_to_buffer();
 
-    // 2. 融合模式直接覆盖写入 fusion_spr（省掉 100KB 冗余 pushImage）；纯热成像才拷贝热像
-    if (cam_rgb_data != nullptr && enable_fusion) {
+    // 2. 按单帧快照 cur_mode 选择融合算法 (0=Alpha融合, 1=MSX边缘浮雕, 2=纯热成像)
+    if (cam_rgb_data != nullptr && cur_mode == 1) {
+        apply_msx_fusion(cam_rgb_data);
+    } else if (cam_rgb_data != nullptr && cur_mode == 0) {
         apply_affine_fusion(cam_rgb_data);
     } else {
         fusion_spr.pushImage(0, 0, FUSION_W, FUSION_H, thermal_buffer);

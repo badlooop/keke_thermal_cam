@@ -96,7 +96,9 @@ bool camera_hmirror = true;
 // 透明度 (0-255, 128 即 alpha=0.5)
 uint8_t fusion_alpha = 128; 
 
-// 融合功能开关
+// 融合功能开关与显示模式 (0=FUSION 半透明融合, 1=MSX 边缘浮雕融合, 2=IR ONLY 纯热成像)
 bool enable_fusion = true;
+uint8_t display_mode = 1; // 默认展示全新 MSX 边缘融合，双击可切 FUSION / IR ONLY
+uint8_t msx_gain = 4;     // MSX 边缘浮雕强度 (1..8)
 
 #endif
