@@ -6,6 +6,7 @@
 #include "screen.hpp"
 #include "BilinearInterpolation.h"
 #include "color_map.hpp"
+#include "din_fonts.hpp"
 #include <math.h>
 
 // ================= 融合配置参数 =================
@@ -83,9 +84,10 @@ void fusion_init() {
     Serial.printf("[Fusion] Thermal buffer allocated: %d bytes (%dx%d)\n", 
                   FUSION_W * FUSION_H * sizeof(uint16_t), FUSION_W, FUSION_H);
 
-    // 创建融合 Sprite (240x224)
+    // 创建融合 Sprite (224x224) 并预加载 DIN 15px 抗锯齿字体
     fusion_spr.setColorDepth(16);
     fusion_spr.createSprite(FUSION_W, FUSION_H);
+    fusion_spr.loadFont(font_din_15);
     if (fusion_spr.getPointer() == nullptr) {
         Serial.println("[Fusion] Failed to create sprite!");
         enable_fusion = false;
@@ -190,23 +192,29 @@ void apply_affine_fusion(uint16_t* cam_data) {
     float start_u = dx0 * m00 + dy0 * m01 + src_cx;
     float start_v = dx0 * m10 + dy0 * m11 + src_cy;
 
-    // --- 2. 逐行扫描渲染 (带边界 8px 平滑羽化，消除边缘突变条) ---
+    // --- 2. 逐行扫描渲染 (Q16 定点数增量，零 floorf() 开销，带 8px 边界羽化) ---
+    const int32_t m00_fp = (int32_t)(m00 * 65536.0f);
+    const int32_t m01_fp = (int32_t)(m01 * 65536.0f);
+    const int32_t m10_fp = (int32_t)(m10 * 65536.0f);
+    const int32_t m11_fp = (int32_t)(m11 * 65536.0f);
+    int32_t row_u_fp = (int32_t)(start_u * 65536.0f);
+    int32_t row_v_fp = (int32_t)(start_v * 65536.0f);
+
     for (int y = 0; y < FUSION_H; y++) {
-        float u_f = start_u + y * m01;
-        float v_f = start_v + y * m11;
+        int32_t u_fp = row_u_fp;
+        int32_t v_fp = row_v_fp;
         
         uint16_t* pSpriteLine = pSpriteBuffer + y * FUSION_W;
         uint16_t* pThermLine = thermal_buffer + y * FUSION_W;
 
         for (int x = 0; x < FUSION_W; x++) {
-            int u = (int)floorf(u_f);
-            int v = (int)floorf(v_f);
+            int u = u_fp >> 16;
+            int v = v_fp >> 16;
 
-            if (u >= 0 && u < CAM_SRC_W && v >= 0 && v < CAM_SRC_H) {
+            if ((unsigned)u < CAM_SRC_W && (unsigned)v < CAM_SRC_H) {
                 uint16_t cam_pixel = cam_data[v * CAM_SRC_W + u];
                 uint16_t therm_pixel = *pThermLine;
 
-                // 计算距摄像头边界的最小距离，近边缘 8px 内做平滑过渡，消除生硬截断线
                 int edge_u = (u < (CAM_SRC_W - 1 - u)) ? u : (CAM_SRC_W - 1 - u);
                 int edge_v = (v < (CAM_SRC_H - 1 - v)) ? v : (CAM_SRC_H - 1 - v);
                 int edge_min = (edge_u < edge_v) ? edge_u : edge_v;
@@ -220,11 +228,13 @@ void apply_affine_fusion(uint16_t* cam_data) {
                 *pSpriteLine = *pThermLine;
             }
 
-            u_f += m00;
-            v_f += m10;
+            u_fp += m00_fp;
+            v_fp += m10_fp;
             pSpriteLine++;
             pThermLine++;
         }
+        row_u_fp += m01_fp;
+        row_v_fp += m11_fp;
     }
 }
 
@@ -257,21 +267,20 @@ inline void draw_reticles_on_fusion_sprite(int cen_lx, int cen_ly, float cen_tem
         fusion_spr.drawFastHLine(csx - 7, csy, 4, TFT_WHITE);
         fusion_spr.drawFastHLine(csx + 4, csy, 4, TFT_WHITE);
 
-        // 在中心十字右上方常驻显示 Font 2 大号中心点温度（户外高对比度清晰不闪烁）
-        char tbuf[12];
-        snprintf(tbuf, sizeof(tbuf), "%.1fC", cen_temp);
-        int tw = fusion_spr.textWidth(tbuf, 2) + 8;
-        int th = 18;
+        // 在中心十字右上方常驻显示 DIN 15px 抗锯齿中心点温度（带真 ° 符号，户外清晰）
+        char tbuf[16];
+        snprintf(tbuf, sizeof(tbuf), "%.1f\xC2\xB0", cen_temp);
+        int tw = fusion_spr.textWidth(tbuf) + 10;
+        int th = 19;
         int tx = csx + 10;
         int ty = csy - th - 2;
         if (tx + tw > FUSION_W - 2) tx = csx - tw - 10;
         if (ty < 2) ty = csy + 8;
         fusion_spr.fillRoundRect(tx, ty, tw, th, 3, tft.color565(12, 18, 32));
         fusion_spr.drawRoundRect(tx, ty, tw, th, 3, tft.color565(250, 204, 21));
-        fusion_spr.setTextSize(1);
         fusion_spr.setTextDatum(MC_DATUM);
-        fusion_spr.setTextColor(TFT_WHITE, tft.color565(12, 18, 32));
-        fusion_spr.drawString(tbuf, tx + tw / 2, ty + th / 2 + 1, 2);
+        fusion_spr.setTextColor(TFT_WHITE, tft.color565(12, 18, 32), true);
+        fusion_spr.drawString(tbuf, tx + tw / 2, ty + th / 2 + 1);
     }
 
     // 2. 最高温点红白圆环标记（仅在存在明显热点时显示）
@@ -296,12 +305,11 @@ void composite_and_push_fusion(uint16_t* cam_rgb_data, int cen_lx, int cen_ly, f
     // 1. 将热成像渲染到缓冲区（支持双三次/双线性）
     render_thermal_to_buffer();
 
-    // 2. 将热成像推送到 sprite
-    fusion_spr.pushImage(0, 0, FUSION_W, FUSION_H, thermal_buffer);
-
-    // 3. 如果开启融合且有摄像头数据，执行仿射融合
+    // 2. 融合模式直接覆盖写入 fusion_spr（省掉 100KB 冗余 pushImage）；纯热成像才拷贝热像
     if (cam_rgb_data != nullptr && enable_fusion) {
         apply_affine_fusion(cam_rgb_data);
+    } else {
+        fusion_spr.pushImage(0, 0, FUSION_W, FUSION_H, thermal_buffer);
     }
 
     // 4. 在 Sprite 内直接绘制无闪烁准星与中心温度

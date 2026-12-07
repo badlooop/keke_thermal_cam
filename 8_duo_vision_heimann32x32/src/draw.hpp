@@ -180,7 +180,7 @@ inline void init_ui_sprites() {
    ui_sprites_inited = true;
 }
 
-// 绘制右侧 96x240 户外大字仪表栏（Font 4 超大号 MAX/MIN + Font 2 电量/模式/色标刻度）
+// 绘制右侧 96x240 户外大字仪表栏（Bahnschrift DIN 抗锯齿平滑字体 + 真 ° 符号）
 inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_on, bool paused) {
    init_ui_sprites();
    const uint16_t BG_DARK   = tft.color565(12, 18, 32);
@@ -196,48 +196,16 @@ inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_o
    sidebar_spr.fillSprite(BG_DARK);
    sidebar_spr.drawFastVLine(0, 0, 240, BORDER_C);
 
-   char buf[16];
+   char buf[20];
 
-   // 1. 顶部电池图标 + Font 2 大号电量百分比 (y=4..20)
+   // 1. 顶部电池图标
    int pct = constrain(bat_pct, 0, 100);
    sidebar_spr.drawRect(8, 6, 26, 12, TXT_MUTED);
    sidebar_spr.fillRect(34, 9, 3, 6, TXT_MUTED);
    int fill_w = (22 * pct) / 100;
    if (fill_w > 0) sidebar_spr.fillRect(10, 8, fill_w, 8, GREEN_BAT);
 
-   sidebar_spr.setTextSize(1);
-   sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%d%%", pct);
-   sidebar_spr.drawString(buf, 92, 4, 2);
-
-   // 2. 模式胶囊 (Font 2, y=23..41)
-   if (paused) {
-      sidebar_spr.fillRoundRect(6, 23, 84, 18, 3, AMBER_HLD);
-      sidebar_spr.setTextColor(TFT_BLACK, AMBER_HLD);
-      sidebar_spr.setTextDatum(MC_DATUM);
-      sidebar_spr.drawString("HOLD", 48, 32, 2);
-   } else {
-      sidebar_spr.fillRoundRect(6, 23, 84, 18, 3, PILL_BG);
-      sidebar_spr.setTextColor(CYAN_ACC, PILL_BG);
-      sidebar_spr.setTextDatum(MC_DATUM);
-      sidebar_spr.drawString(fusion_on ? "FUSION" : "IR ONLY", 48, 32, 2);
-   }
-
-   // 3. MAX 区域：小标签 + Font 4 (26px 超大粗体数字) (y=45..84)
-   sidebar_spr.setTextDatum(TL_DATUM);
-   sidebar_spr.setTextColor(RED_HOT, BG_DARK);
-   sidebar_spr.drawString("MAX", 8, 45, 1);
-   sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
-   sidebar_spr.drawString("C", 92, 45, 1);
-
-   sidebar_spr.setTextDatum(TC_DATUM);
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.1f", t_max);
-   sidebar_spr.drawString(buf, 49, 55, 4);
-
-   // 4. 加宽竖向动态色标尺 (22x94 px) + 右侧 Font 2 刻度数字 (y=86..180)
+   // 2. 加宽竖向动态色标尺 (22x94 px, y=86..180)
    const int bar_x = 10, bar_y = 86, bar_w = 22, bar_h = 94;
    for (int i = 0; i < bar_h; i++) {
       int idx = 179 - (i * 179) / (bar_h - 1);
@@ -245,34 +213,61 @@ inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_o
    }
    sidebar_spr.drawRect(bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2, BORDER_C);
 
+   // === 加载 DIN 15px 抗锯齿字体：电量%、模式胶囊、色标刻度 ===
+   sidebar_spr.loadFont(font_din_15);
+
+   sidebar_spr.setTextDatum(TR_DATUM);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK, true);
+   snprintf(buf, sizeof(buf), "%d%%", pct);
+   sidebar_spr.drawString(buf, 92, 5);
+
+   if (paused) {
+      sidebar_spr.fillRoundRect(6, 23, 84, 19, 4, AMBER_HLD);
+      sidebar_spr.setTextColor(TFT_BLACK, AMBER_HLD, true);
+      sidebar_spr.setTextDatum(MC_DATUM);
+      sidebar_spr.drawString("HOLD", 48, 33);
+   } else {
+      sidebar_spr.fillRoundRect(6, 23, 84, 19, 4, PILL_BG);
+      sidebar_spr.setTextColor(CYAN_ACC, PILL_BG, true);
+      sidebar_spr.setTextDatum(MC_DATUM);
+      sidebar_spr.drawString(fusion_on ? "FUSION" : "IR ONLY", 48, 33);
+   }
+
    float t_mid = (t_max + t_min) * 0.5f;
    sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.setTextColor(RED_HOT, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.0f", t_max);
-   sidebar_spr.drawString(buf, 90, bar_y - 1, 2);
+   sidebar_spr.setTextColor(RED_HOT, BG_DARK, true);
+   snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", t_max);
+   sidebar_spr.drawString(buf, 91, bar_y - 1);
 
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.0f", t_mid);
-   sidebar_spr.drawString(buf, 90, bar_y + bar_h / 2 - 8, 2);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK, true);
+   snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", t_mid);
+   sidebar_spr.drawString(buf, 91, bar_y + bar_h / 2 - 7);
 
-   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.0f", t_min);
-   sidebar_spr.drawString(buf, 90, bar_y + bar_h - 15, 2);
+   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK, true);
+   snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", t_min);
+   sidebar_spr.drawString(buf, 91, bar_y + bar_h - 14);
 
-   // 5. MIN 区域：小标签 + Font 4 (26px 超大粗体数字) (y=186..226)
-   sidebar_spr.setTextDatum(TL_DATUM);
-   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
-   sidebar_spr.drawString("MIN", 8, 186, 1);
-   sidebar_spr.setTextDatum(TR_DATUM);
-   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
-   sidebar_spr.drawString("C", 92, 186, 1);
+   // === 加载 DIN 28px 超大抗锯齿数字：MAX 与 MIN ===
+   sidebar_spr.loadFont(font_din_28);
 
    sidebar_spr.setTextDatum(TC_DATUM);
-   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
-   snprintf(buf, sizeof(buf), "%.1f", t_min);
-   sidebar_spr.drawString(buf, 49, 196, 4);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK, true);
+   snprintf(buf, sizeof(buf), "%.1f\xC2\xB0", t_max);
+   sidebar_spr.drawString(buf, 50, 54);
 
-   // 6. 底部极简提示 (y=229)
+   snprintf(buf, sizeof(buf), "%.1f\xC2\xB0", t_min);
+   sidebar_spr.drawString(buf, 50, 195);
+
+   // === 卸载平滑字体，用极简点阵画小角标 MAX / MIN / 按键提示 ===
+   sidebar_spr.unloadFont();
+   sidebar_spr.setTextSize(1);
+   sidebar_spr.setTextDatum(TL_DATUM);
+   sidebar_spr.setTextColor(RED_HOT, BG_DARK);
+   sidebar_spr.drawString("MAX", 8, 45, 1);
+
+   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
+   sidebar_spr.drawString("MIN", 8, 186, 1);
+
    sidebar_spr.setTextDatum(MC_DATUM);
    sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
    sidebar_spr.drawString("1:H 2:M 3:P", 48, 233, 1);
@@ -492,10 +487,26 @@ void screen_loop(){
       ui_last_tmax = ft_max;
       ui_last_tmin = ft_min;
 
-      // 推送无闪烁右侧仪表栏 (80x240) + 底部状态栏 (240x16)
+      // 侧边栏与底部状态栏按 5Hz (200ms) 或状态变更时立即刷新，大幅降低 SPI 占用、提升主画面帧率
+      static unsigned long last_ui_ms = 0;
+      static bool last_ui_fusion = false;
+      static uint8_t last_ui_pal = 255;
+      static bool last_ui_bicubic = true;
+      bool ui_dirty = ui_paused_drawn ||
+                      (last_ui_ms == 0) ||
+                      (now_ms - last_ui_ms >= 200) ||
+                      (fusion_ready != last_ui_fusion) ||
+                      (current_palette != last_ui_pal) ||
+                      (use_bicubic != last_ui_bicubic);
       ui_paused_drawn = false;
-      draw_ui_sidebar(ft_max, ft_min, vbat_percent, fusion_ready, false);
-      draw_ui_bottom_bar(ft_point, ui_fps);
+      if (ui_dirty) {
+         draw_ui_sidebar(ft_max, ft_min, vbat_percent, fusion_ready, false);
+         draw_ui_bottom_bar(ft_point, ui_fps);
+         last_ui_ms = now_ms;
+         last_ui_fusion = fusion_ready;
+         last_ui_pal = current_palette;
+         last_ui_bicubic = use_bicubic;
+      }
    }else{
       freeze_handeler();
    }
