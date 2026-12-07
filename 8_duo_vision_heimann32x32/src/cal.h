@@ -7,10 +7,11 @@
 #include <algorithm> 
 
 void fsInit(){
-    if (!LittleFS.begin()) {
+    if (!LittleFS.begin(true)) {
         Serial.println("LittleFS mount failed");
         return;
-    }Serial.println("LittleFS mount successful");
+    }
+    Serial.println("LittleFS mount successful");
 }
 
 

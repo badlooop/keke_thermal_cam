@@ -1,8 +1,12 @@
 #pragma once
 #include <Arduino.h>
 
+// ================= 多色盘支持 =================
+// 0: B-R  (默认：低温深蓝 -> 青 -> 黄 -> 橙 -> 高温亮红)
+// 1: IRON (经典铁红)
+// 2: WHOT (白热)
 
-static const uint16_t colormap[180] = {
+static const uint16_t colormap_iron[180] = {
 0x0800, 0x0800, 0x0800, 0x0800, 0x0800, 0x0800, 0x1000, 0x1000, 0x1000, 0x1800, 
 0x1800, 0x1800, 0x1800, 0x2000, 0x2000, 0x2000, 0x2000, 0x2800, 0x2800, 0x2800, 
 0x3000, 0x3000, 0x3000, 0x3000, 0x3800, 0x3800, 0x3800, 0x4000, 0x4000, 0x4000, 
@@ -22,3 +26,58 @@ static const uint16_t colormap[180] = {
 0xffeb, 0xffec, 0xffee, 0xffee, 0xffef, 0xfff0, 0xfff1, 0xfff2, 0xfff3, 0xfff5, 
 0xfff5, 0xfff7, 0xfff7, 0xfff8, 0xfff9, 0xfffa, 0xfffb, 0xfffc, 0xfffd, 0xfffe
 };
+
+static uint16_t colormap[180];
+static uint8_t current_palette = 0; // 0=B-R (蓝到红默认), 1=IRON, 2=WHOT
+
+static inline uint16_t rgb888_to_565(uint8_t r, uint8_t g, uint8_t b) {
+    return ((uint16_t)(r & 0xF8) << 8) | ((uint16_t)(g & 0xFC) << 3) | (b >> 3);
+}
+
+inline void build_palette(uint8_t pal_id) {
+    current_palette = pal_id % 3;
+    if (current_palette == 0) {
+        // 蓝 -> 青 -> 绿/黄 -> 橙 -> 红 (低温深蓝，高温亮红)
+        for (int i = 0; i < 180; i++) {
+            float t = (float)i / 179.0f;
+            uint8_t r = 0, g = 0, b = 0;
+            if (t < 0.25f) {
+                float f = t / 0.25f;
+                r = 0; g = (uint8_t)(f * 110); b = (uint8_t)(120 + f * 135);
+            } else if (t < 0.50f) {
+                float f = (t - 0.25f) / 0.25f;
+                r = 0; g = (uint8_t)(110 + f * 145); b = (uint8_t)(255 * (1.0f - f * 0.75f));
+            } else if (t < 0.75f) {
+                float f = (t - 0.50f) / 0.25f;
+                r = (uint8_t)(f * 255); g = (uint8_t)(255 - f * 55); b = (uint8_t)(64 * (1.0f - f));
+            } else {
+                float f = (t - 0.75f) / 0.25f;
+                r = 255; g = (uint8_t)(200 * (1.0f - f)); b = 0;
+            }
+            colormap[i] = rgb888_to_565(r, g, b);
+        }
+    } else if (current_palette == 1) {
+        // 经典铁红
+        memcpy(colormap, colormap_iron, sizeof(colormap));
+    } else {
+        // 白热
+        for (int i = 0; i < 180; i++) {
+            uint8_t v = (uint8_t)((i * 255) / 179);
+            colormap[i] = rgb888_to_565(v, v, v);
+        }
+    }
+}
+
+inline const char* get_palette_name() {
+    switch (current_palette) {
+        case 0: return "B-R";
+        case 1: return "IRON";
+        case 2: return "WHOT";
+        default: return "B-R";
+    }
+}
+
+inline void next_palette() {
+    build_palette((current_palette + 1) % 3);
+    Serial.printf("[Palette] Switched to: %s (%d)\n", get_palette_name(), current_palette);
+}

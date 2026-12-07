@@ -163,13 +163,157 @@ void draw(){
    tft.setRotation(0);
 }
 
-// 用来处理画面被暂停时的热成像图层的渲染工作
+// ================= 无闪烁 UI Sprite (右侧 96x240 + 底部 224x16) =================
+TFT_eSprite sidebar_spr = TFT_eSprite(&tft);
+TFT_eSprite bottom_spr  = TFT_eSprite(&tft);
+bool ui_sprites_inited  = false;
+float ui_fps            = 0.0f;
+float ui_last_tmax      = 0.0f;
+float ui_last_tmin      = 0.0f;
+
+inline void init_ui_sprites() {
+   if (ui_sprites_inited) return;
+   sidebar_spr.setColorDepth(16);
+   sidebar_spr.createSprite(96, 240);
+   bottom_spr.setColorDepth(16);
+   bottom_spr.createSprite(224, 16);
+   ui_sprites_inited = true;
+}
+
+// 绘制右侧 96x240 仪表栏（电量 + 模式胶囊 + MAX + 竖向动态色标尺 + MIN + 按键提示）
+inline void draw_ui_sidebar(float t_max, float t_min, int bat_pct, bool fusion_on, bool paused) {
+   init_ui_sprites();
+   const uint16_t BG_DARK   = tft.color565(15, 23, 42);
+   const uint16_t BORDER_C  = tft.color565(51, 65, 85);
+   const uint16_t PILL_BG   = tft.color565(30, 41, 59);
+   const uint16_t TXT_MUTED = tft.color565(148, 163, 184);
+   const uint16_t RED_HOT   = tft.color565(248, 113, 113);
+   const uint16_t BLUE_COLD = tft.color565(96, 165, 250);
+   const uint16_t CYAN_ACC  = tft.color565(56, 189, 248);
+   const uint16_t GREEN_BAT = (bat_pct > 25) ? tft.color565(34, 197, 94) : tft.color565(239, 68, 68);
+   const uint16_t AMBER_HLD = tft.color565(234, 179, 8);
+
+   sidebar_spr.fillSprite(BG_DARK);
+   sidebar_spr.drawFastVLine(0, 0, 240, BORDER_C);
+
+   // 1. 顶部电池图标 + 电量百分比
+   int pct = constrain(bat_pct, 0, 100);
+   sidebar_spr.drawRect(10, 7, 24, 10, TXT_MUTED);
+   sidebar_spr.fillRect(34, 9, 2, 6, TXT_MUTED);
+   int fill_w = (20 * pct) / 100;
+   if (fill_w > 0) sidebar_spr.fillRect(12, 9, fill_w, 6, GREEN_BAT);
+
+   sidebar_spr.setTextSize(1);
+   sidebar_spr.setTextDatum(TR_DATUM);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   char buf[16];
+   snprintf(buf, sizeof(buf), "%d%%", pct);
+   sidebar_spr.drawString(buf, 88, 8);
+
+   // 2. 模式胶囊 (HOLD 优先高亮，否则显示 FUS DUAL / IR ONLY)
+   if (paused) {
+      sidebar_spr.fillRoundRect(10, 22, 76, 15, 3, AMBER_HLD);
+      sidebar_spr.setTextColor(TFT_BLACK, AMBER_HLD);
+      sidebar_spr.setTextDatum(MC_DATUM);
+      sidebar_spr.drawString("HOLD", 48, 29);
+   } else {
+      sidebar_spr.fillRoundRect(10, 22, 76, 15, 3, PILL_BG);
+      sidebar_spr.setTextColor(CYAN_ACC, PILL_BG);
+      sidebar_spr.setTextDatum(MC_DATUM);
+      sidebar_spr.drawString(fusion_on ? "FUS DUAL" : "IR ONLY", 48, 29);
+   }
+
+   // 3. MAX 温度（单行对齐）
+   sidebar_spr.setTextDatum(TL_DATUM);
+   sidebar_spr.setTextColor(RED_HOT, BG_DARK);
+   sidebar_spr.drawString("MAX", 10, 44);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.1fC", t_max);
+   sidebar_spr.setTextDatum(TR_DATUM);
+   sidebar_spr.drawString(buf, 88, 44);
+
+   // 4. 竖向动态色标尺 (x=14..29, y=58..193, h=136)
+   const int bar_x = 14, bar_y = 58, bar_w = 16, bar_h = 136;
+   for (int i = 0; i < bar_h; i++) {
+      int idx = 179 - (i * 179) / (bar_h - 1);
+      sidebar_spr.drawFastHLine(bar_x, bar_y + i, bar_w, colormap[idx]);
+   }
+   sidebar_spr.drawRect(bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2, BORDER_C);
+
+   // 色标刻度文字 (顶/中/底)
+   float t_mid = (t_max + t_min) * 0.5f;
+   sidebar_spr.setTextDatum(TL_DATUM);
+   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.1f", t_max);
+   sidebar_spr.drawString(buf, 36, bar_y);
+   snprintf(buf, sizeof(buf), "%.1f", t_mid);
+   sidebar_spr.drawString(buf, 36, bar_y + bar_h / 2 - 4);
+   snprintf(buf, sizeof(buf), "%.1f", t_min);
+   sidebar_spr.drawString(buf, 36, bar_y + bar_h - 8);
+
+   // 5. MIN 温度（单行对齐）
+   sidebar_spr.setTextDatum(TL_DATUM);
+   sidebar_spr.setTextColor(BLUE_COLD, BG_DARK);
+   sidebar_spr.drawString("MIN", 10, 202);
+   sidebar_spr.setTextColor(TFT_WHITE, BG_DARK);
+   snprintf(buf, sizeof(buf), "%.1fC", t_min);
+   sidebar_spr.setTextDatum(TR_DATUM);
+   sidebar_spr.drawString(buf, 88, 202);
+
+   // 6. 底部单按键操作速查提示
+   sidebar_spr.setTextDatum(MC_DATUM);
+   sidebar_spr.setTextColor(TXT_MUTED, BG_DARK);
+   sidebar_spr.drawString("1:H 2:M 3:P", 48, 228);
+
+   tft.setRotation(1);
+   sidebar_spr.pushSprite(224, 0);
+}
+
+// 绘制底部 224x16 状态栏
+inline void draw_ui_bottom_bar(float t_cen, float fps) {
+   init_ui_sprites();
+   const uint16_t BG_BAR   = tft.color565(17, 24, 39);
+   const uint16_t LINE_TOP = tft.color565(51, 65, 85);
+   const uint16_t YELLOW_C = tft.color565(250, 204, 21);
+   const uint16_t MUTED_C  = tft.color565(156, 163, 175);
+   const uint16_t GREEN_C  = tft.color565(52, 211, 153);
+
+   bottom_spr.fillSprite(BG_BAR);
+   bottom_spr.drawFastHLine(0, 0, 224, LINE_TOP);
+   bottom_spr.setTextSize(1);
+
+   char buf[24];
+   // 左：中心点温度
+   bottom_spr.setTextDatum(TL_DATUM);
+   bottom_spr.setTextColor(YELLOW_C, BG_BAR);
+   snprintf(buf, sizeof(buf), "CEN %.1fC", t_cen);
+   bottom_spr.drawString(buf, 5, 5);
+
+   // 中：插值算法 + 当前色盘
+   bottom_spr.setTextDatum(TC_DATUM);
+   bottom_spr.setTextColor(MUTED_C, BG_BAR);
+   snprintf(buf, sizeof(buf), "%s %s", use_bicubic ? "BICUBIC" : "BILIN", get_palette_name());
+   bottom_spr.drawString(buf, 126, 5);
+
+   // 右：实时帧率
+   bottom_spr.setTextDatum(TR_DATUM);
+   bottom_spr.setTextColor(GREEN_C, BG_BAR);
+   snprintf(buf, sizeof(buf), "%.0fFPS", fps);
+   bottom_spr.drawString(buf, 219, 5);
+
+   tft.setRotation(1);
+   bottom_spr.pushSprite(0, 224);
+}
+
+bool ui_paused_drawn = false;
+
+// 用来处理画面被暂停时的 UI 状态刷新
 void freeze_handeler(){
-   // 仅拍照模式下，位于第一屏时会启用这个功能
-   if (flag_clear_cursor) {draw(); flag_clear_cursor=false;} // 通过重新渲染一张画面来清除光标
-   if (flag_show_cursor) {
-      show_local_temp(ft_point, test_point[0], test_point[1]);
-   } // 每次点击都渲染光标位置
+   if (!ui_paused_drawn) {
+      draw_ui_sidebar(ui_last_tmax, ui_last_tmin, vbat_percent, enable_fusion, true);
+      draw_ui_bottom_bar(ft_point, ui_fps);
+      ui_paused_drawn = true;
+   }
 }
 
 
@@ -206,9 +350,8 @@ void preparing_loop(){
       tft.printf("[O] Connected(0x%02X) [O] [%c]", SENSOR_ADDRESS, spinner[spin++ & 3]);
    }
    else if (prob_status == PROB_READY) {
-      // 阶段4: 全部就绪
+      // 阶段4: 全部就绪 (移除 500ms 死等)
       tft.printf("[O] Connected(0x%02X) [O] [O] Ready!", SENSOR_ADDRESS);
-      delay(500);
    }
    delay(10);
 }
@@ -239,13 +382,14 @@ void screen_loop(){
       // 等待传感器释放锁，然后获取 pix_cp_lock 保护数据访问
       while (prob_lock == true) {delay(5);}
       pix_cp_lock = true;
-      // 在锁保护下读取 T_max/T_min
-      float ft_max = float(T_max) / 10 - 273.15;
-      float ft_min = float(T_min) / 10 - 273.15;
+      // 在锁保护下读取 T_max/T_min 和中心十字对应像素温度，并统一应用 temp_cal 补偿
+      float ft_max = temp_cal(float(T_max) / 10.0f - 273.15f);
+      float ft_min = temp_cal(float(T_min) / 10.0f - 273.15f);
       static unsigned short diff;
       diff = T_max - T_min + 1;
-      ft_point = (float)(data_pixel[30-(test_point[1] / PROB_SCALE)][30-(test_point[0] / PROB_SCALE)] / 10.) - 273.15;
-      ft_point = temp_cal(ft_point);
+      int cen_m = constrain((test_point[1] + 8) / PROB_SCALE, 0, 31);
+      int cen_n = constrain((223 - test_point[0]) / PROB_SCALE, 0, 31);
+      ft_point = temp_cal((float)(data_pixel[cen_m][cen_n]) / 10.0f - 273.15f);
       for (int i = 0; i < 32; i++) {
       for (int j = 0; j < 32; j++) {
          if( flag_use_kalman ){
@@ -268,7 +412,44 @@ void screen_loop(){
       pix_cp_lock = false;
       while (cmap_loading_lock == true) {delay(1);} // 拷贝温度信息, 并提前映射到色彩空间中
       
-      // 如果启用了融合且有摄像头数据，使用融合渲染
+      // 计算最高温点坐标（精确轴向映射 + 滞回防抖 + 平滑跟随 + 温差显示阈值）
+      static uint8_t lock_m = 15, lock_n = 15;
+      static float smooth_mx = 112.0f, smooth_my = 112.0f;
+      static bool show_max_marker = false;
+
+      float ft_avg = temp_cal((float)T_avg / 10.0f - 273.15f);
+      float hot_delta = ft_max - ft_avg;
+      // 温差滞回：高于平均温 3.0C 时显示，低于 2.0C 时隐藏（避免均匀背景乱跳）
+      if (!show_max_marker && hot_delta >= 3.0f) {
+         show_max_marker = true;
+         lock_m = y_max;
+         lock_n = x_max;
+      } else if (show_max_marker && hot_delta < 2.0f) {
+         show_max_marker = false;
+      }
+
+      // 滞回防抖：只有新热点比当前锁定点高 0.5C (5 个 0.1K) 以上，或为相邻像素时才切换目标
+      int dm = abs((int)y_max - (int)lock_m);
+      int dn = abs((int)x_max - (int)lock_n);
+      unsigned short locked_temp = data_pixel[lock_m][lock_n];
+      if ((dm <= 1 && dn <= 1) || (T_max > locked_temp + 5)) {
+         lock_m = y_max;
+         lock_n = x_max;
+      }
+
+      // 精确映射 draw_pixel[lock_m][lock_n] 到 fusion_spr (224x224)
+      int tgt_mx = 219 - ((int)lock_n * PROB_SCALE);
+      int tgt_my = ((int)lock_m * PROB_SCALE) - 4;
+      if (tgt_mx > 216) tgt_mx = 216; else if (tgt_mx < 8) tgt_mx = 8;
+      if (tgt_my > 216) tgt_my = 216; else if (tgt_my < 8) tgt_my = 8;
+
+      // EMA 平滑移动，彻底消除瞬移抖动
+      smooth_mx = smooth_mx * 0.72f + (float)tgt_mx * 0.28f;
+      smooth_my = smooth_my * 0.72f + (float)tgt_my * 0.28f;
+      max_posx = (unsigned short)(smooth_mx + 0.5f);
+      max_posy = (unsigned short)(smooth_my + 0.5f);
+
+      // 如果启用了融合且有摄像头数据，使用融合渲染；否则同样走 fusion_spr 无闪烁推送纯热成像
       static bool last_fusion_state = false;
       bool fusion_ready = enable_fusion && fusion_initialized && is_buf_init && 
                           rgb_buffer != nullptr && camera_ok && camera_calibrated;
@@ -280,47 +461,29 @@ void screen_loop(){
       }
       
       if (fusion_ready) {
-         // 先获取摄像头帧并解码到 rgb_buffer
          camera_loop();
-         // 执行融合并推送
-         composite_and_push_fusion((uint16_t*)rgb_buffer);
+         composite_and_push_fusion((uint16_t*)rgb_buffer, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
+      } else if (fusion_initialized) {
+         composite_and_push_fusion(nullptr, test_point[0], test_point[1], ft_point, max_posx, max_posy, flag_show_cursor, show_max_marker);
       } else {
-         // 普通渲染（无融合）
          draw();
       }
-      
-      // 绘制右侧信息栏（不在融合区域内）
-      tft.setRotation(1);
-      tft.setTextSize(2);
-      tft.setCursor(258, 32);
-      tft.setTextColor(TFT_RED);
-      tft.printf("max");
 
-      tft.setTextColor(TFT_BLUE);
-      tft.setCursor(258, 110);
-      tft.printf("min");
-      
-      tft.setTextColor(TFT_GREEN);
-      tft.setCursor(258, 195);
-      tft.printf("Bat");
-      tft.setTextColor(TFT_WHITE, TFT_BLACK, true);
-      draw_float_num(258, 52, ft_max);
-      draw_float_num(258, 130, ft_min);
-      draw_percent_num(258, 215, vbat_percent);
-      
-      if (flag_show_cursor==true) {
-         show_local_temp(ft_point, test_point[0], test_point[1]);
-         if (count_max_flash > 4){
-            // draw_cross(x_max * PROB_SCALE, 240-(y_max* PROB_SCALE), 8);
-            max_posx = 256 - ((x_max + 2) * PROB_SCALE);
-            if (max_posx > 230) {max_posx = 230;} else if (max_posx < 10) {max_posx = 10;}
-            max_posy = (y_max* PROB_SCALE);
-            if (max_posx > 250) {max_posx = 250;} else if (max_posx < 10) {max_posx = 10;}
-            count_max_flash = 0;
-         }else{
-            count_max_flash++;
-         }
+      // 计算平滑帧率
+      static unsigned long last_fps_ms = 0;
+      unsigned long now_ms = millis();
+      if (last_fps_ms > 0 && now_ms > last_fps_ms) {
+         float inst_fps = 1000.0f / (float)(now_ms - last_fps_ms);
+         ui_fps = (ui_fps <= 0.1f) ? inst_fps : (ui_fps * 0.8f + inst_fps * 0.2f);
       }
+      last_fps_ms = now_ms;
+      ui_last_tmax = ft_max;
+      ui_last_tmin = ft_min;
+
+      // 推送无闪烁右侧仪表栏 (80x240) + 底部状态栏 (240x16)
+      ui_paused_drawn = false;
+      draw_ui_sidebar(ft_max, ft_min, vbat_percent, fusion_ready, false);
+      draw_ui_bottom_bar(ft_point, ui_fps);
    }else{
       freeze_handeler();
    }

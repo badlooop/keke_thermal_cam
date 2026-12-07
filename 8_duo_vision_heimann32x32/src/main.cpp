@@ -14,11 +14,10 @@
 #include "fusion.hpp"
 
 void setup1(){
-  while (config_loaded == false){delay(100);}
+  while (config_loaded == false){delay(10);}
   sensor_power_on();
   sensor_init();
   prob_status = PROB_READY;
-  delay(100);
   flag_sensor_ok = true;
 }
 
@@ -41,8 +40,9 @@ void setup() {
   EEPROM.begin(512);  // 初始化 EEPROM
   color_reverse = EEPROM.read(0) != 0; // 非零值转换为 true，零值转换为 false
   
-  // 初始化双线性插值查找表
+  // 初始化双线性 + 双三次插值查找表与默认色盘
   bilinear_init();
+  build_palette(0);
 
   // 在 Core 0 上创建任务
   xTaskCreatePinnedToCore(
@@ -61,6 +61,7 @@ void setup() {
   fsInit();
   readCalFile();
   load_align_params();
+  camera_apply_flip();
   // 初始化双光融合功能（需要在 load_align_params 之后，以 PSRAM 检测为准）
   fusion_init();
   // 预初始化摄像头缓冲区，确保融合功能可以正常工作
@@ -69,18 +70,11 @@ void setup() {
     // 调用一次 camera_loop 来确保缓冲区准备好
     camera_loop();
   }
-  delay(100);
   config_loaded = true;
+  camera_calibrate(); // 直接标记就绪，跳过原版第二张开机图和 2 秒死等
   while (flag_sensor_ok==false) {preparing_loop();delay(5);}
-  smooth_off();
-  tft.fillScreen(TFT_BLACK);
-  camera_calibrate(); 
-  smooth_on();
-  delay(2000);
-  smooth_off();
   tft.fillScreen(TFT_BLACK);
   screen_loop();
-  smooth_on();
 }
 
 void loop() {

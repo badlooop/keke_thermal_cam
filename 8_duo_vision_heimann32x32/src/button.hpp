@@ -2,43 +2,92 @@
 
 #include <Arduino.h>
 #include "shared_val.hpp"
+#include "color_map.hpp"
+
 #define BUTTON_PIN 0
 #define BTN_LONG_PUSH_T 1000
+#define BTN_MULTI_CLICK_GAP 350
+#define BTN_DEBOUNCE_MS 25
 #define BUTTON_TRIG_LEVEL LOW
 
-void button_init(){
+void button_init() {
     pinMode(BUTTON_PIN, INPUT_PULLUP);
 }
 
-void func_button_long_pushed(){
-}
-
-void func_button_pushed(){
-    // 短按：切换拍照模式（暂停/恢复画面更新）
+// 短按 1 次：定格 / 恢复画面 (HOLD)
+void func_button_single_click() {
     flag_in_photo_mode = !flag_in_photo_mode;
-    Serial.printf("[Button] Photo mode: %s\n", flag_in_photo_mode ? "ON (Paused)" : "OFF (Running)");
+    Serial.printf("[Button] 1x Click -> HOLD: %s\n", flag_in_photo_mode ? "ON (Paused)" : "OFF (Running)");
 }
 
+// 双击 2 次：切换 双光融合 (FUS) / 纯热成像 (IR)
+void func_button_double_click() {
+    enable_fusion = !enable_fusion;
+    Serial.printf("[Button] 2x Click -> Fusion: %s\n", enable_fusion ? "ON (FUS)" : "OFF (IR)");
+}
 
-void button_loop(){
-    static unsigned long btn_pushed_start_time =  0;
-    static bool btn_pushed = false;
-    static bool btn_long_pushed = false;
-    if (digitalRead(BUTTON_PIN) == BUTTON_TRIG_LEVEL){  // 按钮1触发 
-        if (millis() - btn_pushed_start_time >= BTN_LONG_PUSH_T){
-            if (!btn_long_pushed){
-            func_button_long_pushed();
-            btn_long_pushed = true;
+// 三击 3 次：切换伪彩色盘 (IRON / RAIN / WHOT)
+void func_button_triple_click() {
+    next_palette();
+    Serial.printf("[Button] 3x Click -> Palette: %s\n", get_palette_name());
+}
+
+// 长按 (>= 1s)：切换 双三次插值 / 双线性插值 (方便肉眼对比画质)
+void func_button_long_pushed() {
+    use_bicubic = !use_bicubic;
+    Serial.printf("[Button] Long Press -> Interp: %s\n", use_bicubic ? "BICUBIC" : "BILINEAR");
+}
+
+void button_loop() {
+    static bool last_raw = false;
+    static bool pressed = false;
+    static unsigned long last_change_ms = 0;
+    static unsigned long press_start_ms = 0;
+    static unsigned long last_release_ms = 0;
+    static bool long_fired = false;
+    static uint8_t click_count = 0;
+
+    unsigned long now = millis();
+    bool raw = (digitalRead(BUTTON_PIN) == BUTTON_TRIG_LEVEL);
+
+    if (raw != last_raw) {
+        last_raw = raw;
+        last_change_ms = now;
+    }
+
+    if ((now - last_change_ms) >= BTN_DEBOUNCE_MS) {
+        if (raw && !pressed) {
+            // 刚按下
+            pressed = true;
+            press_start_ms = now;
+            long_fired = false;
+        } else if (raw && pressed) {
+            // 持续按住，检测长按
+            if (!long_fired && (now - press_start_ms >= BTN_LONG_PUSH_T)) {
+                long_fired = true;
+                click_count = 0;
+                func_button_long_pushed();
+            }
+        } else if (!raw && pressed) {
+            // 刚松开
+            pressed = false;
+            if (!long_fired) {
+                click_count++;
+                last_release_ms = now;
             }
         }
-        vTaskDelay(5);
-        if (digitalRead(BUTTON_PIN) == BUTTON_TRIG_LEVEL){btn_pushed=true;}
-    }else{
-        btn_pushed_start_time = millis();
-        if (btn_pushed) {
-            if (!btn_long_pushed){func_button_pushed();}
+    }
+
+    // 超过连击间隔且当前未按下，结算点击次数
+    if (!pressed && click_count > 0 && (now - last_release_ms >= BTN_MULTI_CLICK_GAP)) {
+        uint8_t n = click_count;
+        click_count = 0;
+        if (n == 1) {
+            func_button_single_click();
+        } else if (n == 2) {
+            func_button_double_click();
+        } else {
+            func_button_triple_click();
         }
-        btn_pushed=false;
-        btn_long_pushed = false;
     }
 }

@@ -9,15 +9,15 @@
 #include <math.h>
 
 // ================= 融合配置参数 =================
-// 融合区域尺寸（不旋转时：224宽 x 240高，对应旋转后的 240x224）
+// 融合区域尺寸（224x224，与底部 224x16 状态栏、右侧 96x240 仪表栏完全互不重叠，0 闪烁）
 #define FUSION_W 224
-#define FUSION_H 240
+#define FUSION_H 224
 
 // 摄像头源分辨率
 #define CAM_SRC_W 320
 #define CAM_SRC_H 240
 
-// 融合区域在屏幕上的位置
+// 融合区域在屏幕上的位置 (横屏 rotation 1 下 x=0..223, y=0..239)
 #define FUSION_X 0
 #define FUSION_Y 0
 
@@ -119,10 +119,7 @@ void fusion_deinit() {
 }
 
 // ================= 将热成像数据渲染到缓冲区 =================
-// 注意：由于不使用 setRotation(2)，sprite 是 224x240
-// 热成像传感器 30x32 -> 放大 8 倍 -> 240x256
-// 但只取 28 行 -> 240x224
-// 现在要把 240x224 "竖着"塞进 224x240 的 sprite 里（即行列互换）
+// 注意：sprite 是 224x240 (rotation 0)，推送到 (16, 0) 后对应横屏 rotation 1 的 (0..239, 0..223)
 void render_thermal_to_buffer() {
     if (thermal_buffer == nullptr) return;
 
@@ -130,20 +127,23 @@ void render_thermal_to_buffer() {
     uint16_t color = 0;
     uint16_t* pBuf = thermal_buffer;
 
-    // sprite 是 224x240
-    // x: 0-223 (对应热成像的 y，即 28行*8=224)
-    // y: 0-239 (对应热成像的 x，即 30列*8=240)
+    // 若启用双三次插值，先做 X 轴 Pass 1 (30x28 -> 240x28)
+    if (use_bicubic) {
+        bicubic_prepare_x(draw_pixel);
+    }
+
+    // sprite 是 224x224，居中截取 240 中的 224 (偏移 +8)
     for (int sprite_y = 0; sprite_y < FUSION_H; sprite_y++) {
+        int therm_x = sprite_y + 8;
         for (int sprite_x = 0; sprite_x < FUSION_W; sprite_x++) {
-            // 行列互换：sprite 的 x 对应热成像的 y，sprite 的 y 对应热成像的 x
-            // 翻转240方向（therm_x）
-            int therm_x = sprite_y;  // 翻转240方向
-            // 翻转224方向（therm_y）
-            int therm_y = 223 - sprite_x;  // 翻转224方向
-            
-            // 使用双线性插值
-            value = bio_linear_interpolation(therm_x, therm_y, draw_pixel);
-            
+            int therm_y = 223 - sprite_x;
+
+            if (use_bicubic) {
+                value = bicubic_sample_y(therm_x, therm_y);
+            } else {
+                value = bio_linear_interpolation(therm_x, therm_y, draw_pixel);
+            }
+
             if (value < 0) value = 0;
             if (value > 179) value = 179;
 
@@ -156,7 +156,6 @@ void render_thermal_to_buffer() {
 
 // ================= 仿射变换融合函数 =================
 // 使用全局参数: align_tx, align_ty, align_sx, align_sy, align_ang
-// 注意：sprite 是 224x240，摄像头 320x240 需要适配
 void apply_affine_fusion(uint16_t* cam_data) {
     if (!enable_fusion || cam_data == nullptr) return;
     if (thermal_buffer == nullptr) return;
@@ -191,7 +190,7 @@ void apply_affine_fusion(uint16_t* cam_data) {
     float start_u = dx0 * m00 + dy0 * m01 + src_cx;
     float start_v = dx0 * m10 + dy0 * m11 + src_cy;
 
-    // --- 2. 逐行扫描渲染 ---
+    // --- 2. 逐行扫描渲染 (带边界 8px 平滑羽化，消除边缘突变条) ---
     for (int y = 0; y < FUSION_H; y++) {
         float u_f = start_u + y * m01;
         float v_f = start_v + y * m11;
@@ -200,13 +199,23 @@ void apply_affine_fusion(uint16_t* cam_data) {
         uint16_t* pThermLine = thermal_buffer + y * FUSION_W;
 
         for (int x = 0; x < FUSION_W; x++) {
-            int u = (int)u_f;
-            int v = (int)v_f;
+            int u = (int)floorf(u_f);
+            int v = (int)floorf(v_f);
 
             if (u >= 0 && u < CAM_SRC_W && v >= 0 && v < CAM_SRC_H) {
                 uint16_t cam_pixel = cam_data[v * CAM_SRC_W + u];
                 uint16_t therm_pixel = *pThermLine;
-                *pSpriteLine = alpha_blend(cam_pixel, therm_pixel, fusion_alpha);
+
+                // 计算距摄像头边界的最小距离，近边缘 8px 内做平滑过渡，消除生硬截断线
+                int edge_u = (u < (CAM_SRC_W - 1 - u)) ? u : (CAM_SRC_W - 1 - u);
+                int edge_v = (v < (CAM_SRC_H - 1 - v)) ? v : (CAM_SRC_H - 1 - v);
+                int edge_min = (edge_u < edge_v) ? edge_u : edge_v;
+                uint8_t eff_alpha = fusion_alpha;
+                if (edge_min < 8) {
+                    eff_alpha = (uint8_t)(((uint16_t)fusion_alpha * (edge_min + 1)) >> 3);
+                }
+
+                *pSpriteLine = alpha_blend(cam_pixel, therm_pixel, eff_alpha);
             } else {
                 *pSpriteLine = *pThermLine;
             }
@@ -219,26 +228,86 @@ void apply_affine_fusion(uint16_t* cam_data) {
     }
 }
 
+// 在 fusion_spr (rotation 1 下推送到 0,0) 上直接绘制无闪烁准星、中心温度标签与最高温标记
+inline void draw_reticles_on_fusion_sprite(int cen_lx, int cen_ly, float cen_temp, int max_lx, int max_ly, bool show_cursor, bool show_max_marker) {
+    if (!show_cursor) return;
+
+    // 1. 中空中心十字准星 (rotation 1 下 1:1 坐标)
+    int csx = cen_lx;
+    int csy = cen_ly;
+    if (csx >= 10 && csx < FUSION_W - 10 && csy >= 10 && csy < FUSION_H - 10) {
+        // 黑色描边防亮底看不清
+        fusion_spr.drawFastVLine(csx, csy - 8, 5, TFT_BLACK);
+        fusion_spr.drawFastVLine(csx, csy + 4, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx - 8, csy, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx + 4, csy, 5, TFT_BLACK);
+
+        fusion_spr.drawFastVLine(csx - 1, csy - 8, 5, TFT_BLACK);
+        fusion_spr.drawFastVLine(csx + 1, csy - 8, 5, TFT_BLACK);
+        fusion_spr.drawFastVLine(csx - 1, csy + 4, 5, TFT_BLACK);
+        fusion_spr.drawFastVLine(csx + 1, csy + 4, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx - 8, csy - 1, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx - 8, csy + 1, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx + 4, csy - 1, 5, TFT_BLACK);
+        fusion_spr.drawFastHLine(csx + 4, csy + 1, 5, TFT_BLACK);
+
+        // 白色主体
+        fusion_spr.drawFastVLine(csx, csy - 7, 4, TFT_WHITE);
+        fusion_spr.drawFastVLine(csx, csy + 4, 4, TFT_WHITE);
+        fusion_spr.drawFastHLine(csx - 7, csy, 4, TFT_WHITE);
+        fusion_spr.drawFastHLine(csx + 4, csy, 4, TFT_WHITE);
+
+        // 在中心十字右上方常驻显示中心点温度（带深色底框，任何背景下清晰不闪烁）
+        char tbuf[12];
+        snprintf(tbuf, sizeof(tbuf), "%.1fC", cen_temp);
+        int tx = csx + 10;
+        int ty = csy - 13;
+        int tw = (int)strlen(tbuf) * 6 + 6;
+        if (tx + tw > FUSION_W - 2) tx = csx - tw - 10;
+        if (ty < 2) ty = csy + 8;
+        fusion_spr.fillRoundRect(tx, ty, tw, 13, 2, tft.color565(15, 23, 42));
+        fusion_spr.drawRoundRect(tx, ty, tw, 13, 2, tft.color565(148, 163, 184));
+        fusion_spr.setTextSize(1);
+        fusion_spr.setTextDatum(TL_DATUM);
+        fusion_spr.setTextColor(TFT_WHITE, tft.color565(15, 23, 42));
+        fusion_spr.drawString(tbuf, tx + 3, ty + 3);
+    }
+
+    // 2. 最高温点红白圆环标记（仅在存在明显热点时显示）
+    if (show_max_marker) {
+        int msx = max_lx;
+        int msy = max_ly;
+        if (msx >= 6 && msx < FUSION_W - 6 && msy >= 6 && msy < FUSION_H - 6) {
+            fusion_spr.drawCircle(msx, msy, 5, TFT_WHITE);
+            fusion_spr.drawCircle(msx, msy, 4, TFT_RED);
+            fusion_spr.drawPixel(msx, msy, TFT_WHITE);
+        }
+    }
+}
+
 // ================= 合成并推送到屏幕 =================
-// 注意：避免使用 setRotation(2)，像参考代码那样直接 pushSprite
-void composite_and_push_fusion(uint16_t* cam_rgb_data) {
+// 无论是否开启双光融合，都统一走 fusion_spr 在 rotation(1) 下推送，保持与原版方向一致
+void composite_and_push_fusion(uint16_t* cam_rgb_data, int cen_lx, int cen_ly, float cen_temp, int max_lx, int max_ly, bool show_cursor, bool show_max_marker) {
     if (!fusion_initialized) {
         return;
     }
 
-    // 1. 将热成像渲染到缓冲区（已包含180度旋转）
+    // 1. 将热成像渲染到缓冲区（支持双三次/双线性）
     render_thermal_to_buffer();
 
     // 2. 将热成像推送到 sprite
     fusion_spr.pushImage(0, 0, FUSION_W, FUSION_H, thermal_buffer);
 
-    // 3. 如果有摄像头数据，执行融合（在 sprite 上进行）
+    // 3. 如果开启融合且有摄像头数据，执行仿射融合
     if (cam_rgb_data != nullptr && enable_fusion) {
         apply_affine_fusion(cam_rgb_data);
     }
 
-    // 4. 直接推送到屏幕（不使用 setRotation，因为旋转已在渲染时处理）
-    // 注意：fusion_spr 在创建时是在 rotation 0 下，所以直接 pushSprite 即可
+    // 4. 在 Sprite 内直接绘制无闪烁准星与中心温度
+    draw_reticles_on_fusion_sprite(cen_lx, cen_ly, cen_temp, max_lx, max_ly, show_cursor, show_max_marker);
+
+    // 5. 在横屏 rotation(1) 下推送到 (0, 0)，占据 x=0..223, y=0..223
+    tft.setRotation(1);
     fusion_spr.pushSprite(FUSION_X, FUSION_Y);
 }
 

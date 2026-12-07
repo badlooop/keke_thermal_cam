@@ -82,9 +82,63 @@ void serial_loop(){
             fs_cli(input);
         } else if (input.startsWith("toggle_vflip") || input.startsWith("toggle_hflip") || 
                    input.startsWith("set_flip") || input.startsWith("check_camera") ||
-                   input.startsWith("test_camera")) {
+                   input.startsWith("test_camera") || input.startsWith("cam_tune") ||
+                   input.startsWith("cam_aew")) {
             // Camera commands
             camera_cli(input);
+        } else if (input.startsWith("palette")) {
+            if (input.length() > 8) {
+                int p = input.substring(8).toInt();
+                build_palette((uint8_t)p);
+            } else {
+                next_palette();
+            }
+            Serial.printf("OK: Palette=%s (%d)\n", get_palette_name(), current_palette);
+        } else if (input.startsWith("interp")) {
+            use_bicubic = !use_bicubic;
+            Serial.printf("OK: Interp=%s\n", use_bicubic ? "BICUBIC" : "BILINEAR");
+        } else if (input == "bat") {
+            extern void bat_print_debug();
+            bat_print_debug();
+        } else if (input == "snap_rgb") {
+            // 抓取 160x120 (2x2 下采样) 原始可见光 RGB565 帧，供上位机分析色彩
+            if (rgb_buffer != nullptr && is_buf_init) {
+                camera_loop();
+                Serial.flush();
+                Serial.println("SNAP_START 160 120");
+                uint16_t* src = (uint16_t*)rgb_buffer;
+                uint16_t row_buf[160];
+                for (int y = 0; y < 120; y++) {
+                    uint16_t* srow = src + (y * 2) * CAM_WIDTH;
+                    for (int x = 0; x < 160; x++) {
+                        row_buf[x] = srow[x * 2];
+                    }
+                    Serial.write((const uint8_t*)row_buf, sizeof(row_buf));
+                }
+                Serial.flush();
+                Serial.println("\nSNAP_END");
+            } else {
+                Serial.println("ERR: rgb_buffer not ready");
+            }
+        } else if (input == "snap_fusion") {
+            // 抓取 112x112 (2x2 下采样) 当前融合画面 RGB565
+            uint16_t* fptr = (uint16_t*)fusion_spr.getPointer();
+            if (fptr != nullptr && fusion_initialized) {
+                Serial.flush();
+                Serial.println("SNAP_START 112 112");
+                uint16_t row_buf[112];
+                for (int y = 0; y < 112; y++) {
+                    uint16_t* srow = fptr + (y * 2) * FUSION_W;
+                    for (int x = 0; x < 112; x++) {
+                        row_buf[x] = srow[x * 2];
+                    }
+                    Serial.write((const uint8_t*)row_buf, sizeof(row_buf));
+                }
+                Serial.flush();
+                Serial.println("\nSNAP_END");
+            } else {
+                Serial.println("ERR: fusion_spr not ready");
+            }
         } else if (input.startsWith("set_align ")) {
             // Set alignment parameters
             handle_set_align_command(input);

@@ -4,7 +4,6 @@
 #include <TJpg_Decoder.h>
 #include <Arduino.h>
 #include "miku_jpg.hpp"
-#include "cam_cal_mat.hpp"  // 摄像头校准矩阵数据
 
 #define PIN_BLK 4
 #define PWM_CHANNEL 0     // LEDC PWM 通道
@@ -29,21 +28,22 @@ inline void set_brightness(int _brightness, bool remenber=true){
    if (remenber) {brightness = _brightness;}
 }
 
-// ================= 亮起屏幕 =================
+// ================= 亮起屏幕 (快速平滑渐亮 ~20ms) =================
 void smooth_on(){
-   ledcWrite(PWM_CHANNEL, 0);  // 先关闭
-   for(int i=0; i<brightness; i++){
+   for(int i=0; i<=brightness; i+=12){
       set_brightness(i, false);
-      delay(2);
+      delay(1);
    }
+   set_brightness(brightness, false);
 }
 
-// ================= 熄灭屏幕 =================
+// ================= 熄灭屏幕 (快速平滑渐暗 ~20ms) =================
 void smooth_off(){
-   for(int i=brightness; i>=0; i--){
+   for(int i=brightness; i>=0; i-=12){
       ledcWrite(PWM_CHANNEL, i);
-      delay(2);
+      delay(1);
    }
+   ledcWrite(PWM_CHANNEL, 0);
 }
 
 // ================= JPEG 解码回调 =================
@@ -87,10 +87,9 @@ void screen_init(){
         Serial.print("[Screen] Color not reversed.");
     }
     tft.initDMA();
-    // 打开屏幕之后要做的事情：慢慢打开屏幕，然后绘制一个可爱的miku图片
-    render_boot_logo();  // 显示启动画面
+    // 立即显示“可可的超级小相机”开机画面，不再死等 500ms
+    render_boot_logo();
     smooth_on();
-    delay(500);
 }
 
 // 支持的命令：screen off, screen on, screen brightness <value>
@@ -150,16 +149,7 @@ void screen_cli(String cmd){
     }
 }
 
-// 执行摄像头校准流程
+// 跳过旧版第二张开机图，直接标记已就绪加速开机
 void camera_calibrate(){
-   TJpgDec.setCallback(tft_output);
-   tft.fillScreen(TFT_BLACK);
-   TJpgDec.setJpgScale(1);
-   TJpgDec.setSwapBytes(false);
    camera_calibrated = true;
-   uint16_t w = 0, h = 0;
-   TJpgDec.getJpgSize(&w, &h, camera_cal_mat, sizeof(camera_cal_mat));
-   tft.startWrite();
-   TJpgDec.drawJpg(0, 0, camera_cal_mat, sizeof(camera_cal_mat));
-   tft.endWrite();
 }

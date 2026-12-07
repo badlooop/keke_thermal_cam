@@ -48,14 +48,15 @@ unsigned short draw_pixel[32][32] = {0};
  volatile bool pix_cp_lock = false;
  volatile bool cmap_loading_lock = false;
 
-uint16_t test_point[2] = {140, 120};  // 测温点的位置
+uint16_t test_point[2] = {112, 112};  // 测温点的位置 (224x224 可视区域正中心)
+bool use_bicubic = true;              // 默认启用可分离双三次插值
 // 电池电量百分比
  int vbat_percent = 100;
 bool flag_clear_cursor = false; // 是否拍照模式下清除温度采集指针
-float calibrate0_start = 0.;
-float calibrate0_end = 100.;
-float calibrate0_weight = 1.;
-float calibrate0_bias = 0.;
+float calibrate0_start = -20.0f;
+float calibrate0_end = 300.0f;
+float calibrate0_weight = 1.0f;
+float calibrate0_bias = 1.0f;  // 默认 +1.0C 偏置补偿
 bool camera_calibrated = false;
 float calibrate1_start = 0.;
 float calibrate1_end = 100.;
@@ -84,14 +85,14 @@ float calibrate1_bias = 0.;
 
 }
 
-// 仿射变换参数
-float align_tx = 0.0;
-float align_ty = 0.0;
-float align_sx = 1.0;
-float align_sy = 1.0;
-float align_ang = 0.0;
-bool camera_vflip = false;
-bool camera_hmirror = false;
+// 仿射变换参数 (1m 实测标定默认值)
+float align_tx = -6.0f;
+float align_ty = -6.0f;
+float align_sx = 1.16f;
+float align_sy = 1.16f;
+float align_ang = 0.0f;
+bool camera_vflip = true;
+bool camera_hmirror = true;
 // 透明度 (0-255, 128 即 alpha=0.5)
 uint8_t fusion_alpha = 128; 
 

@@ -41,16 +41,16 @@ bool is_buf_init = false;
 
 camera_fb_t *fb = NULL;
 
-// 摄像头电平初始化
+// 摄像头电平初始化 (精简等待时间加速开机)
 void camera_hard_reset() {
     pinMode(I2CPULL_UP, OUTPUT);
     digitalWrite(I2CPULL_UP, I2CPULL_UP_OPEN);
-    delay(200);
+    delay(30);
     pinMode(PWDN_GPIO_NUM, OUTPUT);
     digitalWrite(PWDN_GPIO_NUM, HIGH);
-    delay(100);
+    delay(20);
     digitalWrite(PWDN_GPIO_NUM, LOW);
-    delay(200);
+    delay(40);
 }
 
 uint8_t *rgb_buffer = nullptr;
@@ -89,40 +89,14 @@ bool rgb_decode_callback(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t*
 }
 
 void camera_init(){
-    // 首先验证摄像头校准矩阵的完整性（MD5校验）
-    {
-        extern const uint8_t camera_cal_mat[];
-        extern size_t get_camera_cal_mat_len();
-        
-        MD5Builder md5;
-        md5.begin();
-        md5.add(const_cast<uint8_t*>(camera_cal_mat), get_camera_cal_mat_len());
-        md5.calculate();
-        String hash = md5.toString();
-        
-        Serial.print("[Camera] Calibration matrix verification: ");
-        Serial.println(hash);
-        
-        if (hash != CAMERA_CAL_MAT_MD5) {
-            Serial.println("[Camera] Calibration data corrupted! Camera initialization aborted.");
-            Serial.print("[Camera] Expected: ");
-            Serial.println(CAMERA_CAL_MAT_MD5);
-            Serial.print("[Camera] Got:      ");
-            Serial.println(hash);
-            camera_ok = false;
-            return;
-        }
-        Serial.println("[Camera] Calibration data verified.");
-    }
-    
     // 关闭欠压检测
     WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); 
     // 摄像头上电
     camera_hard_reset();
     pinMode(I2CPULL_UP, OUTPUT);
     digitalWrite(I2CPULL_UP, I2CPULL_UP_OPEN);
-    // 等待摄像头上电
-    delay(800);
+    // 等待摄像头上电稳定
+    delay(150);
     // check_camera_i2c();
     camera_config_t config;
     config.ledc_channel = LEDC_CHANNEL_0;
@@ -161,7 +135,16 @@ void camera_init(){
         config.fb_location = CAMERA_FB_IN_DRAM;
     }
     Serial.println("Initializing camera...");
+    esp_log_level_set("cam_hal", ESP_LOG_NONE);
     esp_err_t err = esp_camera_init(&config);
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        Serial.println("[Camera] JPEG not supported on this sensor, falling back to PIXFORMAT_RGB565...");
+        esp_camera_deinit();
+        delay(50);
+        config.pixel_format = PIXFORMAT_RGB565;
+        config.fb_count = psramFound() ? 2 : 1;
+        err = esp_camera_init(&config);
+    }
     if (err != ESP_OK)
     {
         Serial.printf("Camera init failed with error: 0x%x\n", err); // 打印错误码
@@ -171,22 +154,37 @@ void camera_init(){
         return;
     }
     camera_ok = true;
-    Serial.println("Camera init okay");
     sensor_t *s = esp_camera_sensor_get();
-    // 针对 OV3660 的设置
-    if (s->id.PID == OV3660_PID)
-    {
-        s->set_vflip(s, 0);       // flip it back
-        s->set_hmirror(s, 1); // 开启水平镜像
-        s->set_brightness(s, 1);  // up the brightness just a bit
-        s->set_saturation(s, -2); // lower the saturation
-    }
-    // 针对 OV2640 的设置
-    if (s->id.PID == OV2640_PID)
-    {
-        // 旋转 180 度 = 垂直翻转 + 水平镜像
-        s->set_vflip(s, 0);   // 开启垂直翻转
-        s->set_hmirror(s, 0); // 开启水平镜像
+    Serial.printf("Camera init okay! PID=0x%04X, pixformat=%d\n",
+                  s ? s->id.PID : 0, (int)config.pixel_format);
+    if (s) {
+        if (s->set_vflip) s->set_vflip(s, camera_vflip);
+        if (s->set_hmirror) s->set_hmirror(s, (s->id.PID == OV3660_PID) ? !camera_hmirror : camera_hmirror);
+        if (s->id.PID == OV7670_PID) {
+            // OV7670 专用防过曝参数：从硬件 AEC 曝光目标窗口源头压高光
+            if (s->set_brightness) s->set_brightness(s, -1);
+            if (s->set_contrast) s->set_contrast(s, 0);
+            if (s->set_saturation) s->set_saturation(s, 0);
+            if (s->set_gainceiling) s->set_gainceiling(s, GAINCEILING_2X);
+            if (s->set_whitebal) s->set_whitebal(s, 1);
+            if (s->set_awb_gain) s->set_awb_gain(s, 1);
+            if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
+            if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
+            if (s->set_raw_gma) s->set_raw_gma(s, 1);
+            if (s->set_reg) {
+                s->set_reg(s, 0x24, 0xFF, 0x68); // AEW: AEC 稳定上限 (默认 0x95 -> 0x68，温和压高光防过曝)
+                s->set_reg(s, 0x25, 0xFF, 0x28); // AEB: AEC 稳定下限 (默认 0x33 -> 0x28)
+            }
+        } else {
+            if (s->set_brightness) s->set_brightness(s, 0);
+            if (s->set_contrast) s->set_contrast(s, 1);
+            if (s->set_saturation) s->set_saturation(s, 1);
+            if (s->set_ae_level) s->set_ae_level(s, -1);
+            if (s->set_whitebal) s->set_whitebal(s, 1);
+            if (s->set_awb_gain) s->set_awb_gain(s, 1);
+            if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
+            if (s->id.PID == OV2640_PID && s->set_aec2) s->set_aec2(s, 1);
+        }
     }
 }
 
@@ -216,16 +214,23 @@ void camera_loop(){
         fb = NULL;
         return;
     }
-     if (fb->format == PIXFORMAT_JPEG) {
-        // 2. 配置解码器
-        if (is_buf_init){
-            TJpgDec.setJpgScale(1); // 1:1 解码，不缩放
-            TJpgDec.setSwapBytes(true); // 交换字节序 (Big/Little Endian)
-            TJpgDec.setCallback(rgb_decode_callback); // 设置刚才写的回调
-            TJpgDec.drawJpg(0, 0, fb->buf, fb->len);  // 这一步是阻塞的，耗时约 30-50ms
+    if (fb->format == PIXFORMAT_JPEG) {
+        // JPEG 模式解码到 rgb_buffer
+        if (is_buf_init) {
+            TJpgDec.setJpgScale(1);
+            TJpgDec.setSwapBytes(true);
+            TJpgDec.setCallback(rgb_decode_callback);
+            TJpgDec.drawJpg(0, 0, fb->buf, fb->len);
+        }
+    } else if (fb->format == PIXFORMAT_RGB565) {
+        // 原生 RGB565 传感器直接拷贝到 rgb_buffer (无需软件解码，速度极快)
+        if (is_buf_init && rgb_buffer != nullptr) {
+            size_t expected = (size_t)CAM_WIDTH * CAM_HEIGHT * 2;
+            size_t copy_len = (fb->len < expected) ? fb->len : expected;
+            memcpy(rgb_buffer, fb->buf, copy_len);
         }
     } else {
-        Serial.println("Non-JPEG frame received!");
+        Serial.printf("Unsupported camera format: %d\n", (int)fb->format);
     }
     // 6. 释放摄像头帧缓冲
     esp_camera_fb_return(fb);
@@ -269,6 +274,36 @@ void camera_cli(String command){
         sscanf(command.c_str(), "set_flip %d %d", &v, &h);
         camera_set_flip(v == 1, h == 1);
         Serial.printf("OK: Flip set to V:%d H:%d\n", v, h);
+
+    } else if (command.startsWith("cam_aew")) {
+        int aew = 88, aeb = 36;
+        if (sscanf(command.c_str(), "cam_aew %d %d", &aew, &aeb) >= 1 && camera_ok) {
+            sensor_t *s = esp_camera_sensor_get();
+            if (s && s->set_reg) {
+                aew = constrain(aew, 20, 220);
+                aeb = constrain(aeb, 10, aew - 10);
+                s->set_reg(s, 0x24, 0xFF, aew);
+                s->set_reg(s, 0x25, 0xFF, aeb);
+                Serial.printf("OK: OV7670 AEC target AEW=%d (0x%02X), AEB=%d (0x%02X)\n", aew, aew, aeb, aeb);
+            }
+        } else {
+            Serial.println("Usage: cam_aew <upper:20..220> [lower:10..200]");
+        }
+
+    } else if (command.startsWith("cam_tune")) {
+        int br = -1, ct = 0, sat = 0, ae = 0;
+        if (sscanf(command.c_str(), "cam_tune %d %d %d %d", &br, &ct, &sat, &ae) >= 3 && camera_ok) {
+            sensor_t *s = esp_camera_sensor_get();
+            if (s) {
+                if (s->set_brightness) s->set_brightness(s, constrain(br, -2, 2));
+                if (s->set_contrast)   s->set_contrast(s, constrain(ct, -2, 2));
+                if (s->set_saturation) s->set_saturation(s, constrain(sat, -2, 2));
+                if (s->set_ae_level)   s->set_ae_level(s, constrain(ae, -2, 2));
+                Serial.printf("OK: Camera tuned B=%d C=%d S=%d AE=%d\n", br, ct, sat, ae);
+            }
+        } else {
+            Serial.println("Usage: cam_tune <brightness:-2..2> <contrast:-2..2> <saturation:-2..2> [ae:-2..2]");
+        }
 
     } else if (command.startsWith("check_camera")) {
         // 工厂测试：检查摄像头连接状态
